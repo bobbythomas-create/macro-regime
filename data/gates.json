@@ -31,7 +31,7 @@
     {
       "id": "A3",
       "label": "Yield curve un-inverts",
-      "state": "FIRED",
+      "state": "RE_ARMING",
       "fired_on": "2025-10-17",
       "days_since": 419,
       "value": 0.54,
@@ -39,9 +39,10 @@
       "asof": "2026-12-10",
       "distance_to_reinvert_bp": 54,
       "chg_21d_bp": -14,
+      "chg_65d_bp": -41,
       "longest_inversion_days": 558,
       "longest_inversion_from": "2022-10-25",
-      "note": "Positive and clear of the re-arm band.",
+      "note": "Flattening back toward inversion: -14bp over 21 sessions, -41bp over 65, 54bp of cushion left.",
       "rearm_at": "10Y minus 3M back below zero"
     }
   ],

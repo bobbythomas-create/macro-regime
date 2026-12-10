@@ -1,4 +1,4 @@
 {
   "alfred": "FAILED: alfred returned only 582 rows",
-  "reconstruct": "FAILED: Error tokenizing data. C error: Expected 1 fields in line 3, saw 2\n"
+  "reconstruct": "FAILED: Error tokenizing data. C error: Expected 2 fields in line 7, saw 3\n"
 }

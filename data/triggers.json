@@ -28,14 +28,7 @@
     {
       "key": "move",
       "label": "MOVE index",
-      "value": 88.74,
-      "threshold": 120.0,
-      "state": "CLEAR",
-      "distance": 31.26,
-      "distance_pct_of_threshold": 26.1,
-      "source": "Videos 2 and 3: above 100 high, above 120 dangerously high and cut equity, below 100 add equity",
-      "rerisk_at": 100.0,
-      "rerisk_met": true
+      "state": "NO_DATA"
     }
   ],
   "dispersion": {
