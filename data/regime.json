@@ -1,16 +1,17 @@
 {
   "asof": "2026-12-10",
-  "posture": "NEUTRAL",
-  "risk_score": 37.0,
-  "size_multiplier": 0.85,
-  "band": "Macro regime: NEUTRAL (37/100). Size longs at 85% of normal.",
+  "posture": "CAUTIOUS",
+  "risk_score": 47.0,
+  "size_multiplier": 0.6,
+  "band": "Macro regime: CAUTIOUS (47/100). Size longs at 60% of normal.",
   "dispersion": "IDIOSYNCRATIC",
   "drivers": [
     "CCC tripped at 13.69% vs 9.7%, weighted 0.35 (IDIOSYNCRATIC)",
     "Percentile floor suspended: only 3.0y of credit history on FRED, so a percentile would overstate extremity",
     "Broad HY at 3.65%, above the 3.5% re-risk line but below danger",
     "Gate A3 re-arming at 0.54%, -14bp over 21 sessions and -41bp over 65",
-    "Gate A2 reversed: the Fed is hiking, so his three-gate exit sequence is not complete. Noted, not scored."
+    "Gate A2 reversed: the Fed is hiking, so his three-gate exit sequence is not complete. Noted, not scored.",
+    "Net liquidity down $78bn over 13 weeks"
   ],
   "gate_summary": {
     "A1": "FIRED",
