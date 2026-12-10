@@ -80,6 +80,26 @@ STOOQ_DAILY = {
 # Stooq backfills the 2006-08 cycle so the base-rate tab can show it.
 STOOQ_NIFTY = {"^nsei": "nifty_close"}
 
+# ------------------------------------- Long-run credit reference anchors
+# FRED truncated the ENTIRE ICE BofA OAS family to a rolling 3-year window in
+# April 2026, not just CCC. Percentiles computed on 3 years are meaningless:
+# investment grade at 0.95% ranks in the 79th percentile of 2023-2026 while
+# being historically tight. These absolute anchors describe where each rung
+# sits across a full credit cycle. They are NOT derived from the data in this
+# repo, and they are used only while the available history is short.
+LONG_RUN_CREDIT = {
+    "ig_oas":  {"tight": 1.20, "normal": 1.50, "wide": 2.00},
+    "bbb_oas": {"tight": 1.40, "normal": 1.80, "wide": 2.50},
+    "bb_oas":  {"tight": 2.50, "normal": 3.20, "wide": 4.50},
+    "b_oas":   {"tight": 4.00, "normal": 5.00, "wide": 6.50},
+    "ccc_oas": {"tight": 8.00, "normal": 10.00, "wide": 13.00},
+    "hy_oas":  {"tight": 3.50, "normal": 4.50, "wide": 6.00},
+}
+
+# Below this many years of history, percentile ranks are not reported or used.
+MIN_YEARS_FOR_PCTILE = 10
+
+
 # ------------------------------------------------------- Indranil thresholds
 # Every number below is traceable to the source document. Nothing invented.
 THRESHOLDS = {
