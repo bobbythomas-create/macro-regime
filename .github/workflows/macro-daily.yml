@@ -1,0 +1,86 @@
+name: macro-daily
+
+# 08:00 IST = 02:30 UTC. Deliberately a MORNING job, unlike the breadth
+# pipeline: FRED publishes on US close, so an IST morning run sees the
+# previous US session complete, before the Indian market opens.
+# GitHub's free scheduler drifts, so runs typically land 08:00 to 08:45 IST.
+on:
+  schedule:
+    - cron: "30 2 * * 1-6"      # Mon-Sat UTC, covers Mon-Fri US sessions
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macro-daily
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      # Each fetch is allowed to fail without killing the run: a stale series
+      # is better than no dashboard, and fetch_status.json records what broke.
+      - name: Fetch FRED
+        run: python scripts/fetch_fred.py
+        continue-on-error: true
+
+      - name: Fetch MOVE
+        run: python scripts/fetch_move.py
+        continue-on-error: true
+
+      - name: Fetch markets and cross-fetch Nifty
+        run: python scripts/fetch_markets.py
+        continue-on-error: true
+
+      # Only needed until the pre-2023 CCC archive exists in the repo.
+      - name: Recover CCC history
+        run: python scripts/recover_ccc.py
+        continue-on-error: true
+
+      - name: Build panel
+        run: python scripts/compute.py
+
+      - name: Evaluate gates and regime
+        run: python scripts/evaluate.py
+
+      - name: Commit
+        run: |
+          git config user.name  "macro-regime bot"
+          git config user.email "actions@github.com"
+          git add -A data/
+          if git diff --staged --quiet; then
+            echo "no change"
+          else
+            git commit -m "macro: $(date -u +%Y-%m-%d) data refresh"
+            git push
+          fi
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "## Macro regime" >> $GITHUB_STEP_SUMMARY
+          python - <<'PY' >> $GITHUB_STEP_SUMMARY
+          import json, pathlib
+          p = pathlib.Path("data/regime.json")
+          if p.exists():
+              r = json.loads(p.read_text())
+              print(f"**{r['posture']}** · score {r['risk_score']}/100 · "
+                    f"size {int(r['size_multiplier']*100)}% · as of {r['asof']}\n")
+              for d in r.get("drivers", []):
+                  print(f"- {d}")
+          else:
+              print("regime.json not produced")
+          PY

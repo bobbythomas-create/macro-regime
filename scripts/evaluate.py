@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Turn the panel into gates.json, triggers.json and regime.json.
+
+Three ideas carry the weight here:
+
+1. GATE STATE MACHINE. Indranil's three conditions are not binary lamps.
+   Each carries a state (ARMED / FIRED / UN_FIRED / RE_ARMING), the date it
+   last changed, days elapsed, and its distance to re-arming. A condition
+   that fired two years ago and has since reversed must say so.
+
+2. DISPERSION FILTER. His model reads CCC spreads as a recession proxy. When
+   CCC is extreme while BB and IG sit tight, the stress is one sector's
+   leverage, not an economy-wide default cycle. Run literally, his rules
+   would have had you defensive through a large rally. The filter discounts
+   an unconfirmed CCC signal instead of ignoring or obeying it.
+
+3. NO PROBABILITIES. n is 2 for India and 3 to 4 for the US. The output is a
+   posture and a size multiplier, never a percentage chance of a crash.
+"""
+import json
+import os
+import sys
+
+import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from series_config import BASE_RATES, THRESHOLDS
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
+
+RRP_DRAINED_BN = 25.0        # below this the RRP is spent
+RRP_FUNDED_BN = 250.0        # above this the facility was genuinely in use
+# Re-arming is a level AND a momentum test. A curve sitting quietly at +0.60
+# is not a warning; one that has shed 29bp in a month on its way there is.
+CURVE_REARM_LEVEL = 0.75     # % cushion below which the level matters
+CURVE_REARM_MOM_BP = -15.0   # 21-session flattening that counts as momentum
+
+
+def _last(s):
+    s = s.dropna()
+    return (s.index[-1], float(s.iloc[-1])) if len(s) else (None, None)
+
+
+def _days(d, today):
+    return None if d is None else int((today - d).days)
+
+
+# --------------------------------------------------------------------- gates
+def gate_rrp(df, today):
+    s = df.set_index("date")["rrp"].dropna()
+    if s.empty:
+        return {"id": "A1", "state": "UNKNOWN", "note": "no RRP data"}
+    # The facility sat near zero for years before 2021 simply because nobody
+    # used it. That is not "drained". Anchor on the last real funding peak
+    # and only look for a drain after it.
+    fire = None
+    funded = s[s > RRP_FUNDED_BN]
+    if not funded.empty:
+        peak_date = s.loc[funded.index[0]:].idxmax()
+        after = s.loc[peak_date:]
+        for d in after[after < RRP_DRAINED_BN].index:
+            win = after.loc[d:].head(20)
+            if len(win) >= 20 and (win < RRP_DRAINED_BN).all():
+                fire = d
+                break
+    d, v = _last(s)
+    return {
+        "id": "A1", "label": "RRP drained to zero",
+        "state": "FIRED" if fire is not None else "ARMED",
+        "fired_on": str(fire.date()) if fire is not None else None,
+        "days_since": _days(fire, today),
+        "value": round(v, 3) if v is not None else None,
+        "unit": "$bn", "asof": str(d.date()) if d is not None else None,
+        "dead_variable": bool(fire is not None),
+        "note": ("Spent. Cannot carry new information; net liquidity "
+                 "replaces it as the live gauge."
+                 if fire is not None else "Still funded."),
+        "rearm_at": f"RRP back above ${RRP_DRAINED_BN:.0f}bn",
+    }
+
+
+def gate_fed(df, today):
+    s = df.set_index("date")["fed_funds_target_upper"].dropna()
+    if s.empty:
+        return {"id": "A2", "state": "UNKNOWN", "note": "no policy rate data"}
+    chg = s.diff()
+    moves = chg[chg.abs() > 1e-9]
+    if moves.empty:
+        return {"id": "A2", "state": "ARMED", "note": "no policy move on record"}
+
+    # First cut that began the most recent easing run
+    first_cut, cuts = None, moves[moves < 0]
+    if not cuts.empty:
+        # walk back from the latest move to find the start of the cut run
+        run_start = None
+        for d, m in moves.items():
+            if m < 0 and run_start is None:
+                run_start = d
+            elif m > 0:
+                run_start = None
+        first_cut = run_start if run_start is not None else cuts.index[0]
+
+    last_d, last_m = moves.index[-1], float(moves.iloc[-1])
+    hiking = last_m > 0
+    had_cut = not cuts.empty
+
+    if hiking and had_cut:
+        state = "UN_FIRED"
+        note = (f"Reversed. Last move was a hike of {last_m * 100:.0f}bp on "
+                f"{last_d.date()}. The condition required the Fed to be "
+                f"cutting; it is tightening.")
+    elif had_cut and not hiking:
+        state = "FIRED"
+        note = f"Cutting. Last move {last_m * 100:.0f}bp on {last_d.date()}."
+    else:
+        state = "ARMED"
+        note = "No cut yet this cycle."
+
+    d, v = _last(s)
+    return {
+        "id": "A2", "label": "Fed begins cutting",
+        "state": state,
+        "fired_on": str(first_cut.date()) if first_cut is not None else None,
+        "days_since": _days(first_cut, today),
+        "value": round(v, 2) if v is not None else None,
+        "unit": "% target upper", "asof": str(d.date()) if d is not None else None,
+        "last_move_bp": round(last_m * 100), "last_move_on": str(last_d.date()),
+        "note": note, "rearm_at": "a fresh cut after the current hiking run",
+    }
+
+
+def gate_curve(df, today):
+    s = df.set_index("date")["curve_10y_3m"].dropna()
+    if s.empty:
+        return {"id": "A3", "state": "UNKNOWN", "note": "no curve data"}
+    inv = s < 0
+    # Last un-inversion: inverted the prior session, positive now
+    flip = s.index[(~inv) & inv.shift(1).fillna(False)]
+    uninvert = flip[-1] if len(flip) else None
+    # Longest inversion run, for the >500-day base rate
+    runs, cur, start = [], 0, None
+    for d, f in inv.items():
+        if f:
+            cur += 1
+            start = start or d
+        elif cur:
+            runs.append((start, d, cur))
+            cur, start = 0, None
+    if cur:
+        runs.append((start, inv.index[-1], cur))
+    longest = max(runs, key=lambda r: r[2]) if runs else None
+
+    d, v = _last(s)
+    mom = None
+    if "curve_21d_chg_bp" in df.columns and df["curve_21d_chg_bp"].notna().any():
+        mom = float(df.set_index("date")["curve_21d_chg_bp"].dropna().iloc[-1])
+
+    if v is None:
+        state = "UNKNOWN"
+    elif v < 0:
+        state = "RE_INVERTED"
+    elif v < CURVE_REARM_LEVEL and mom is not None and mom <= CURVE_REARM_MOM_BP:
+        state = "RE_ARMING"
+    else:
+        state = "FIRED"
+
+    return {
+        "id": "A3", "label": "Yield curve un-inverts",
+        "state": state,
+        "fired_on": str(uninvert.date()) if uninvert is not None else None,
+        "days_since": _days(uninvert, today),
+        "value": round(v, 3) if v is not None else None,
+        "unit": "% (10Y minus 3M)", "asof": str(d.date()) if d is not None else None,
+        "distance_to_reinvert_bp": round(v * 100) if v is not None else None,
+        "chg_21d_bp": round(mom) if mom is not None else None,
+        "longest_inversion_days": longest[2] if longest else None,
+        "longest_inversion_from": str(longest[0].date()) if longest else None,
+        "note": (f"Flattening back toward inversion: {round(mom)}bp over 21 "
+                 f"sessions, {round(v * 100)}bp of cushion left."
+                 if state == "RE_ARMING" else
+                 "Re-inverted." if state == "RE_INVERTED" else
+                 "Positive and clear of the re-arm band."),
+        "rearm_at": "10Y minus 3M back below zero",
+    }
+
+
+# --------------------------------------------------------- dispersion filter
+def dispersion(df):
+    """Is CCC stress confirmed by the rest of the credit ladder?"""
+    r = df.dropna(subset=["ccc_oas"]).iloc[-1] if "ccc_oas" in df.columns else None
+    if r is None:
+        return {"verdict": "UNKNOWN", "note": "no CCC data"}
+
+    def g(c):
+        v = r.get(c)
+        return None if pd.isna(v) else float(v)
+
+    ccc_p, bb_p, ig_p = g("ccc_oas_pctile"), g("bb_oas_pctile"), g("ig_oas_pctile")
+    ccc, hy, ig = g("ccc_oas"), g("hy_oas"), g("ig_oas")
+    ratio = g("ratio_ccc_hy")
+
+    confirmed = sum(
+        1 for p in (bb_p, ig_p) if p is not None and p >= 70
+    )
+    ccc_hot = ccc_p is not None and ccc_p >= 85
+
+    if ccc_hot and confirmed == 0:
+        verdict, mult = "IDIOSYNCRATIC", 0.35
+        note = ("CCC is extreme while BB and IG sit tight. Characteristic of "
+                "one sector repricing its own leverage, not a broad default "
+                "cycle. CCC is discounted, not ignored.")
+    elif ccc_hot and confirmed == 1:
+        verdict, mult = "SPREADING", 0.70
+        note = ("CCC is extreme and one higher rung has begun to follow. "
+                "Stress is leaking up the ladder. Watch weekly.")
+    elif ccc_hot and confirmed == 2:
+        verdict, mult = "SYSTEMIC", 1.00
+        note = ("CCC is extreme and both BB and IG confirm. This is the "
+                "configuration his base rates were drawn from.")
+    else:
+        verdict, mult = "CALM", 1.00
+        note = "CCC is not at an extreme. No filter applied."
+
+    return {
+        "verdict": verdict, "ccc_weight": mult, "note": note,
+        "ccc_oas": ccc, "hy_oas": hy, "ig_oas": ig,
+        "ccc_pctile": round(ccc_p, 1) if ccc_p is not None else None,
+        "bb_pctile": round(bb_p, 1) if bb_p is not None else None,
+        "ig_pctile": round(ig_p, 1) if ig_p is not None else None,
+        "ratio_ccc_hy": round(ratio, 2) if ratio is not None else None,
+        "rungs_confirming": confirmed,
+    }
+
+
+# ------------------------------------------------------------------ triggers
+def triggers(df, disp):
+    r = df.iloc[-1]
+    out = []
+
+    def add(key, col, value=None):
+        t = THRESHOLDS[key]
+        v = value if value is not None else (
+            None if col not in df.columns or pd.isna(r.get(col))
+            else float(r[col]))
+        if v is None:
+            s = df[col].dropna() if col in df.columns else pd.Series(dtype=float)
+            v = float(s.iloc[-1]) if len(s) else None
+        if v is None:
+            out.append({"key": key, "label": t["label"], "state": "NO_DATA"})
+            return
+        lvl = t.get("danger_low") or t.get("danger") or t.get("high")
+        hit = v >= lvl if lvl else False
+        item = {
+            "key": key, "label": t["label"], "value": round(v, 3),
+            "threshold": lvl, "state": "TRIPPED" if hit else "CLEAR",
+            "distance": round(lvl - v, 3) if lvl else None,
+            "distance_pct_of_threshold": (round((lvl - v) / lvl * 100, 1)
+                                          if lvl else None),
+            "source": t["source"],
+        }
+        if key == "hy_oas":
+            item["rerisk_at"] = t["rerisk"]
+            item["rerisk_met"] = v <= t["rerisk"]
+        if key == "move":
+            item["rerisk_at"] = t["rerisk"]
+            item["rerisk_met"] = v <= t["rerisk"]
+        if key == "ccc_oas":
+            item["dispersion_verdict"] = disp["verdict"]
+            item["effective_weight"] = disp["ccc_weight"]
+        out.append(item)
+
+    add("ccc_oas", "ccc_oas")
+    add("hy_oas", "hy_oas")
+    add("move", "move")
+    return out
+
+
+# -------------------------------------------------------------------- regime
+def regime(gates, trigs, disp, df):
+    """Posture and a size multiplier. No probability is ever emitted."""
+    tmap = {t["key"]: t for t in trigs}
+    risk = 0.0
+    drivers = []
+
+    ccc = tmap.get("ccc_oas", {})
+    if ccc.get("state") == "TRIPPED":
+        risk += 40 * disp["ccc_weight"]
+        drivers.append(f"CCC tripped at {ccc['value']}% vs {ccc['threshold']}%, "
+                       f"weighted {disp['ccc_weight']:.2f} ({disp['verdict']})")
+    # An extreme is an extreme. Idiosyncratic stress can still become systemic,
+    # so a 95th-percentile CCC reading carries a floor the filter cannot remove.
+    if (disp.get("ccc_pctile") or 0) >= 95:
+        risk += 10
+        drivers.append(f"CCC at the {disp['ccc_pctile']:.0f}th percentile of "
+                       "its own history, floor applied regardless of dispersion")
+
+    hy = tmap.get("hy_oas", {})
+    if hy.get("state") == "TRIPPED":
+        risk += 25
+        drivers.append(f"Broad HY tripped at {hy['value']}%")
+    elif hy.get("value") is not None and not hy.get("rerisk_met"):
+        risk += 8
+        drivers.append(f"Broad HY at {hy['value']}%, above the "
+                       f"{hy.get('rerisk_at')}% re-risk line but below danger")
+
+    mv = tmap.get("move", {})
+    if mv.get("state") == "TRIPPED":
+        risk += 20
+        drivers.append(f"MOVE tripped at {mv['value']}")
+    elif mv.get("value") is not None and mv["value"] > THRESHOLDS["move"]["high"]:
+        risk += 10
+        drivers.append(f"MOVE at {mv['value']}, above 100 but below 120")
+
+    g = {x["id"]: x for x in gates}
+    a3 = g.get("A3", {}).get("state")
+    if a3 == "RE_INVERTED":
+        risk += 25
+        drivers.append(f"Gate A3 re-inverted at {g['A3']['value']}%")
+    elif a3 == "RE_ARMING":
+        risk += 15
+        drivers.append(f"Gate A3 re-arming at {g['A3']['value']}%, "
+                       f"{g['A3'].get('chg_21d_bp')}bp over 21 sessions")
+
+    # His exit sequence being incomplete is context, not a reason to add risk.
+    # It earns no credit either: a calm gate cannot cancel a live credit signal.
+    if g.get("A2", {}).get("state") == "UN_FIRED":
+        drivers.append("Gate A2 reversed: the Fed is hiking, so his three-gate "
+                       "exit sequence is not complete. Noted, not scored.")
+
+    nl = df["net_liquidity_13w_chg_bn"].dropna() if \
+        "net_liquidity_13w_chg_bn" in df.columns else pd.Series(dtype=float)
+    if len(nl) and float(nl.iloc[-1]) < 0:
+        risk += 10
+        drivers.append(f"Net liquidity down ${abs(float(nl.iloc[-1])):.0f}bn "
+                       "over 13 weeks")
+
+    risk = max(0.0, min(100.0, risk))
+    if risk >= 70:
+        posture, mult = "DEFENSIVE", 0.40
+    elif risk >= 45:
+        posture, mult = "CAUTIOUS", 0.60
+    elif risk >= 25:
+        posture, mult = "NEUTRAL", 0.85
+    else:
+        posture, mult = "RISK_ON", 1.00
+
+    asof = str(df["date"].iloc[-1].date())
+    return {
+        "asof": asof,
+        "posture": posture,
+        "risk_score": round(risk, 1),
+        "size_multiplier": mult,
+        "band": (f"Macro regime: {posture.replace('_', ' ')} "
+                 f"({risk:.0f}/100). Size longs at "
+                 f"{int(mult * 100)}% of normal."),
+        "dispersion": disp["verdict"],
+        "drivers": drivers,
+        "gate_summary": {k: v.get("state") for k, v in g.items()},
+        "caveat": ("Posture, not a forecast. n=2 for India and 3 to 4 for the "
+                   "US on every base rate behind these thresholds. No "
+                   "probability of a crash is implied or emitted."),
+    }
+
+
+def main():
+    p = os.path.join(DATA, "macro_history.csv")
+    if not os.path.exists(p):
+        print("FATAL macro_history.csv missing", file=sys.stderr)
+        return 1
+    df = pd.read_csv(p, parse_dates=["date"]).sort_values("date")
+    today = df["date"].iloc[-1]
+
+    gates = [gate_rrp(df, today), gate_fed(df, today), gate_curve(df, today)]
+    disp = dispersion(df)
+    trigs = triggers(df, disp)
+    reg = regime(gates, trigs, disp, df)
+
+    for name, obj in (("gates.json", {"asof": reg["asof"], "gates": gates,
+                                      "base_rates": BASE_RATES}),
+                      ("triggers.json", {"asof": reg["asof"],
+                                         "triggers": trigs,
+                                         "dispersion": disp}),
+                      ("regime.json", reg)):
+        with open(os.path.join(DATA, name), "w") as f:
+            json.dump(obj, f, indent=2, default=str)
+        print(f"[wrote] {name}")
+
+    print(f"\n[regime] {reg['asof']}  {reg['posture']}  "
+          f"score={reg['risk_score']}  size={reg['size_multiplier']}")
+    print(f"[dispersion] {disp['verdict']} (ccc weight {disp['ccc_weight']})")
+    for g in gates:
+        print(f"[gate {g['id']}] {g.get('state')}  "
+              f"value={g.get('value')}  fired={g.get('fired_on')}")
+    for t in trigs:
+        print(f"[trig] {t['label']}: {t.get('value')} vs "
+              f"{t.get('threshold')} -> {t['state']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

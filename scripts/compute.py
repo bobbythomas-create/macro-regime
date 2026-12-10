@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Merge every source into one daily panel and add the derived series.
+
+Output: data/macro_history.csv, one row per calendar weekday.
+
+Weekly and monthly series are forward-filled onto the daily grid, and each
+gets a companion <name>_asof column so the page can never imply that a
+monthly figure is a fresh daily reading.
+"""
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
+OUT = os.path.join(DATA, "macro_history.csv")
+
+SLOW = {"w": ["fed_assets", "tga", "bank_reserves", "initial_claims"],
+        "m": ["recession_flag", "unemployment", "nonfarm_payrolls",
+              "cpi_index", "copper_monthly"]}
+
+
+def _read(name, **kw):
+    p = os.path.join(DATA, name)
+    if not os.path.exists(p):
+        print(f"  skip {name} (absent)")
+        return None
+    df = pd.read_csv(p, parse_dates=["date"], **kw)
+    return df.sort_values("date")
+
+
+def main():
+    daily = _read("fred_d.csv")
+    if daily is None:
+        print("FATAL fred_d.csv missing", file=sys.stderr)
+        return 1
+
+    # Daily weekday grid from first observation to latest across all sources
+    ends = [daily["date"].max()]
+    frames = {}
+    for nm in ("fred_w.csv", "fred_m.csv", "move.csv", "markets.csv",
+               "nifty_long.csv", "ccc_history_full.csv"):
+        f = _read(nm)
+        if f is not None:
+            frames[nm] = f
+            ends.append(f["date"].max())
+
+    grid = pd.DataFrame({"date": pd.bdate_range(daily["date"].min(), max(ends))})
+    panel = grid.merge(daily, on="date", how="left")
+
+    for nm, f in frames.items():
+        cols = [c for c in f.columns if c != "date"]
+        if nm == "ccc_history_full.csv":
+            # Recovered pre-2023 CCC. Only fill where FRED's truncated
+            # series has no value, so live data always wins.
+            vcol = ("ccc_oas_recovered" if "ccc_oas_recovered" in cols
+                    else cols[0])
+            f = f.rename(columns={vcol: "_ccc_recovered"})
+            panel = panel.merge(f[["date", "_ccc_recovered"]], on="date", how="left")
+            if "ccc_oas" in panel.columns:
+                panel["ccc_oas"] = panel["ccc_oas"].fillna(panel["_ccc_recovered"])
+            else:
+                panel["ccc_oas"] = panel["_ccc_recovered"]
+            panel = panel.drop(columns=["_ccc_recovered"])
+            continue
+        dupes = [c for c in cols if c in panel.columns]
+        f = f.drop(columns=dupes) if dupes else f
+        panel = panel.merge(f, on="date", how="left")
+
+    # Forward-fill slow series and stamp their true as-of date
+    for cols in SLOW.values():
+        for c in cols:
+            if c in panel.columns:
+                asof = panel["date"].where(panel[c].notna()).ffill()
+                panel[c] = panel[c].ffill()
+                panel[f"{c}_asof"] = asof.dt.strftime("%Y-%m-%d")
+
+    # Daily market series: ffill at most 5 sessions, so a stale feed shows up
+    for c in ("ccc_oas", "hy_oas", "bb_oas", "b_oas", "ig_oas", "bbb_oas",
+              "move", "move_proxy_raw", "gold", "silver", "copper",
+              "dxy_futures", "nifty_close", "curve_10y_3m", "ust_10y"):
+        if c in panel.columns:
+            panel[c] = panel[c].ffill(limit=5)
+
+    # ---------------------------------------------------------- derived series
+    # Net liquidity, the honest replacement for a dead RRP gauge.
+    # All three FRED inputs are in millions; RRP is in billions.
+    if {"fed_assets", "tga", "rrp"} <= set(panel.columns):
+        panel["net_liquidity_bn"] = (
+            panel["fed_assets"] / 1000.0
+            - panel["tga"] / 1000.0
+            - panel["rrp"].ffill(limit=5)
+        )
+        panel["net_liquidity_13w_chg_bn"] = panel["net_liquidity_bn"].diff(65)
+
+    # Credit dispersion. This is what separates one sector repricing its own
+    # leverage from an economy-wide default cycle.
+    if {"ccc_oas", "bb_oas"} <= set(panel.columns):
+        panel["disp_ccc_bb"] = panel["ccc_oas"] - panel["bb_oas"]
+    if {"ccc_oas", "ig_oas"} <= set(panel.columns):
+        panel["disp_ccc_ig"] = panel["ccc_oas"] - panel["ig_oas"]
+    if {"ccc_oas", "hy_oas"} <= set(panel.columns):
+        panel["ratio_ccc_hy"] = panel["ccc_oas"] / panel["hy_oas"]
+
+    # Vol regime
+    if {"vix", "move"} <= set(panel.columns):
+        panel["ratio_vix_move"] = panel["vix"] / panel["move"]
+
+    # Real-rate and curve dynamics
+    if "curve_10y_3m" in panel.columns:
+        panel["curve_21d_chg_bp"] = panel["curve_10y_3m"].diff(21) * 100
+        panel["curve_inverted"] = (panel["curve_10y_3m"] < 0).astype("Int64")
+    if {"gold", "ust_10y_real"} <= set(panel.columns):
+        panel["gold_real_yield_gap"] = panel["gold"].pct_change(65) * 100
+
+    # Policy direction, from the target upper bound
+    if "fed_funds_target_upper" in panel.columns:
+        t = panel["fed_funds_target_upper"].ffill()
+        chg = t.diff()
+        panel["policy_last_move_bp"] = (
+            chg.where(chg.abs() > 1e-9).ffill() * 100
+        )
+
+    # Percentile ranks over the full available history, for every gauge the
+    # page shows a meter for. Expanding, so no lookahead.
+    for c in ("ccc_oas", "hy_oas", "bb_oas", "b_oas", "ig_oas", "move",
+              "disp_ccc_bb", "disp_ccc_ig", "ratio_ccc_hy", "vix"):
+        if c in panel.columns and panel[c].notna().sum() > 250:
+            panel[f"{c}_pctile"] = (
+                panel[c].expanding(min_periods=250).rank(pct=True) * 100
+            )
+
+    # Z-scores on a 3-year window, for the cockpit heat strip
+    for c in ("ccc_oas", "hy_oas", "move", "disp_ccc_bb", "net_liquidity_bn"):
+        if c in panel.columns:
+            r = panel[c].rolling(756, min_periods=250)
+            panel[f"{c}_z"] = (panel[c] - r.mean()) / r.std()
+
+    panel = panel.replace([np.inf, -np.inf], np.nan)
+    panel.to_csv(OUT, index=False, date_format="%Y-%m-%d")
+
+    nn = {c: int(panel[c].notna().sum()) for c in panel.columns if c != "date"}
+    live = [c for c, n in nn.items() if n > 0]
+    dead = [c for c, n in nn.items() if n == 0]
+    print(f"[panel] rows={len(panel)} cols={len(panel.columns)} -> {OUT}")
+    print(f"[panel] {panel['date'].min():%Y-%m-%d} to {panel['date'].max():%Y-%m-%d}")
+    print(f"[panel] populated={len(live)} empty={len(dead)}")
+    if dead:
+        print(f"[panel] WARN empty columns: {dead}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
