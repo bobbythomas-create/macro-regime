@@ -311,6 +311,7 @@ footer{margin-top:18px;padding-top:11px;border-top:1px solid var(--line);
 <script>
 const D = __PAYLOAD__;
 const MM = D.move_meta || {using_proxy:false,high_equiv:100,danger_equiv:120};
+const PT = (D.dispersion||{}).percentiles_trustworthy !== false;
 const $ = (t,a={},...k)=>{const e=document.createElement(t);
   for(const[p,v]of Object.entries(a)){if(p==="html")e.innerHTML=v;else if(p==="cls")e.className=v;else e.setAttribute(p,v)}
   k.flat().forEach(c=>c!=null&&e.append(c));return e};
@@ -499,7 +500,8 @@ const TABS={
     $("b",{},"Claude note · "+(D.note.asof||D.asof)+" "),
     $("ul",{cls:"k"},D.note.points.map(p=>$("li",{},p)))));
   f.append($("div",{cls:"grid g4"},
-    kpi("CCC & lower","​"+nf(L.ccc_oas,2),"pctile "+nf(L.ccc_oas_pctile,0),"%"),
+    kpi("CCC & lower","​"+nf(L.ccc_oas,2),
+      PT?"pctile "+nf(L.ccc_oas_pctile,0):"vs 9.7 danger \u00b7 pctile n/a","%"),
     kpi("Broad HY",nf(L.hy_oas,2),"re-risk below 3.50","%"),
     kpi("MOVE",nf(L.move,1),"danger above 120",""),
     kpi("10Y − 3M",nf(L.curve_10y_3m,2),nf(L.curve_21d_chg_bp,0)+"bp over 21d","%")));
@@ -512,6 +514,11 @@ const TABS={
       +"its 79th percentile while being historically tight. Rungs are therefore judged "
       +"against long-run reference levels, not percentiles, and the extremity floor is "
       +"switched off."));
+  f.append($("div",{cls:"warn"},$("b",{},"Policy rate lag. "),
+    "FRED posts the fed funds target with a short lag after an FOMC decision, "
+    +"so the gate A2 value and its last-move date can trail the announcement by "
+    +"a day or two. Treat the decision date in the news as authoritative over "
+    +"this tile until the series catches up."));
   f.append($("div",{cls:"grid g2"},gatesCard(),
     cardChart("CCC & lower OAS, 2y","daily",[{name:"CCC",data:C.ccc_2y.ccc,color:"o1",area:1}],
       {h:185,rules:[{y:9.7,label:"9.7 danger",color:"critical"},{y:10,color:"critical"}],
@@ -526,8 +533,8 @@ const TABS={
   f.append($("div",{cls:"grid g4"},
     kpi("CCC & lower",nf(L.ccc_oas,2),"danger 9.7 to 10.0","%"),
     kpi("Single-B",nf(L.b_oas,2),"","%"),
-    kpi("BB",nf(L.bb_oas,2),"pctile "+nf(L.bb_oas_pctile,0),"%"),
-    kpi("IG",nf(L.ig_oas,2),"pctile "+nf(L.ig_oas_pctile,0),"%")));
+    kpi("BB",nf(L.bb_oas,2),PT?"pctile "+nf(L.bb_oas_pctile,0):"3.2 normal","%"),
+    kpi("IG",nf(L.ig_oas,2),PT?"pctile "+nf(L.ig_oas_pctile,0):"1.5 normal","%")));
   f.append($("div",{cls:"grid g2"},
     cardChart("CCC & lower OAS, full history","weekly · shaded = NBER recession",
       [{name:"CCC",data:C.ccc_long.ccc,color:"o1"}],
