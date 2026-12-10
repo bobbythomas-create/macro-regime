@@ -52,31 +52,16 @@ def main():
             frames[nm] = f
             ends.append(f["date"].max())
 
-    grid = pd.DataFrame({"date": pd.bdate_range(daily["date"].min(), max(ends))})
-    panel = grid.merge(daily, on="date", how="left")
-
-    for nm, f in frames.items():
-        cols = [c for c in f.columns if c != "date"]
-        if nm == "ccc_history_full.csv":
-            # Recovered pre-2023 CCC. Only fill where FRED's truncated
-            # series has no value, so live data always wins.
-            vcol = ("ccc_oas_recovered" if "ccc_oas_recovered" in cols
-                    else cols[0])
-            f = f.rename(columns={vcol: "_ccc_recovered"})
-            panel = panel.merge(f[["date", "_ccc_recovered"]], on="date", how="left")
-            if "ccc_oas" in panel.columns:
-                panel["ccc_oas"] = panel["ccc_oas"].fillna(panel["_ccc_recovered"])
-            else:
-                panel["ccc_oas"] = panel["_ccc_recovered"]
-            panel = panel.drop(columns=["_ccc_recovered"])
-            continue
-        if nm == "nifty_slim.csv":
-            keep = [c for c in cols if c.startswith(("nifty", "midcap"))]
-            f = f[["date"] + keep]
-            cols = keep
-        dupes = [c for c in cols if c in panel.columns]
-        f = f.drop(columns=dupes) if dupes else f
-        panel = panel.merge(f, on="date", how="left")
+    # Merge on the UNION of all observation dates first, then forward-fill,
+    # and only then restrict to business days. Merging straight onto a
+    # business-day grid silently drops any series observed on a weekend:
+    # initial claims is Saturday-dated, so every value vanished before the
+    # forward-fill could see it.
+    all_dates = set(daily["date"])
+    for f in frames.values():
+        all_dates |= set(f["date"])
+    union = pd.DataFrame({"date": sorted(all_dates)})
+    panel = union.merge(daily, on="date", how="left")
 
     # Forward-fill slow series and stamp their true as-of date
     for cols in SLOW.values():
@@ -85,6 +70,10 @@ def main():
                 asof = panel["date"].where(panel[c].notna()).ffill()
                 panel[c] = panel[c].ffill()
                 panel[f"{c}_asof"] = asof.dt.strftime("%Y-%m-%d")
+
+    # Now drop back to business days, after the fills have propagated.
+    grid = pd.bdate_range(panel["date"].min(), panel["date"].max())
+    panel = panel[panel["date"].isin(grid)].reset_index(drop=True)
 
     # Daily market series: ffill at most 5 sessions, so a stale feed shows up
     for c in ("ccc_oas", "hy_oas", "bb_oas", "b_oas", "ig_oas", "bbb_oas",

@@ -36,6 +36,7 @@ RRP_FUNDED_BN = 250.0        # above this the facility was genuinely in use
 # is not a warning; one that has shed 29bp in a month on its way there is.
 CURVE_REARM_LEVEL = 0.75     # % cushion below which the level matters
 CURVE_REARM_MOM_BP = -15.0   # 21-session flattening that counts as momentum
+CURVE_REARM_MOM_BP_65 = -25.0  # or a slower, larger 65-session flattening
 
 
 def _last(s):
@@ -160,15 +161,21 @@ def gate_curve(df, today):
     longest = max(runs, key=lambda r: r[2]) if runs else None
 
     d, v = _last(s)
-    mom = None
+    # A single 21-session window misses a slower grind: the curve shed 14bp
+    # over 21 sessions but 41bp over 65. Test both horizons.
+    mom = mom65 = None
     if "curve_21d_chg_bp" in df.columns and df["curve_21d_chg_bp"].notna().any():
         mom = float(df.set_index("date")["curve_21d_chg_bp"].dropna().iloc[-1])
+    if len(s) > 65:
+        mom65 = float(s.iloc[-1] - s.iloc[-66]) * 100
 
+    flattening = ((mom is not None and mom <= CURVE_REARM_MOM_BP)
+                  or (mom65 is not None and mom65 <= CURVE_REARM_MOM_BP_65))
     if v is None:
         state = "UNKNOWN"
     elif v < 0:
         state = "RE_INVERTED"
-    elif v < CURVE_REARM_LEVEL and mom is not None and mom <= CURVE_REARM_MOM_BP:
+    elif v < CURVE_REARM_LEVEL and flattening:
         state = "RE_ARMING"
     else:
         state = "FIRED"
@@ -182,10 +189,12 @@ def gate_curve(df, today):
         "unit": "% (10Y minus 3M)", "asof": str(d.date()) if d is not None else None,
         "distance_to_reinvert_bp": round(v * 100) if v is not None else None,
         "chg_21d_bp": round(mom) if mom is not None else None,
+        "chg_65d_bp": round(mom65) if mom65 is not None else None,
         "longest_inversion_days": longest[2] if longest else None,
         "longest_inversion_from": str(longest[0].date()) if longest else None,
         "note": (f"Flattening back toward inversion: {round(mom)}bp over 21 "
-                 f"sessions, {round(v * 100)}bp of cushion left."
+                 f"sessions, {round(mom65) if mom65 is not None else '?'}bp "
+                 f"over 65, {round(v * 100)}bp of cushion left."
                  if state == "RE_ARMING" else
                  "Re-inverted." if state == "RE_INVERTED" else
                  "Positive and clear of the re-arm band."),
@@ -372,7 +381,8 @@ def regime(gates, trigs, disp, df):
     elif a3 == "RE_ARMING":
         risk += 15
         drivers.append(f"Gate A3 re-arming at {g['A3']['value']}%, "
-                       f"{g['A3'].get('chg_21d_bp')}bp over 21 sessions")
+                       f"{g['A3'].get('chg_21d_bp')}bp over 21 sessions and "
+                       f"{g['A3'].get('chg_65d_bp')}bp over 65")
 
     # His exit sequence being incomplete is context, not a reason to add risk.
     # It earns no credit either: a calm gate cannot cancel a live credit signal.
