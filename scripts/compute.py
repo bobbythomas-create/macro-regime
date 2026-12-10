@@ -16,6 +16,9 @@ import pandas as pd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 OUT = os.path.join(DATA, "macro_history.csv")
+# Monthly series such as payrolls run back to 1939. The credit indices
+# begin 1996 and nothing here is read earlier, so the panel floors there.
+START_FLOOR = "1996-01-01"
 
 SLOW = {"w": ["fed_assets", "tga", "bank_reserves", "initial_claims"],
         "m": ["recession_flag", "unemployment", "nonfarm_payrolls",
@@ -63,6 +66,31 @@ def main():
     union = pd.DataFrame({"date": sorted(all_dates)})
     panel = union.merge(daily, on="date", how="left")
 
+    for nm, f in frames.items():
+        cols = [c for c in f.columns if c != "date"]
+        if nm == "ccc_history_full.csv":
+            # Recovered pre-truncation CCC. Only fills where FRED's live
+            # series has no value, so live data always wins.
+            vcol = ("ccc_oas_recovered" if "ccc_oas_recovered" in cols
+                    else cols[0])
+            f = f.rename(columns={vcol: "_ccc_recovered"})
+            panel = panel.merge(f[["date", "_ccc_recovered"]], on="date",
+                                how="left")
+            if "ccc_oas" in panel.columns:
+                panel["ccc_oas"] = panel["ccc_oas"].fillna(
+                    panel["_ccc_recovered"])
+            else:
+                panel["ccc_oas"] = panel["_ccc_recovered"]
+            panel = panel.drop(columns=["_ccc_recovered"])
+            continue
+        if nm == "nifty_slim.csv":
+            keep = [c for c in cols if c.startswith(("nifty", "midcap"))]
+            f = f[["date"] + keep]
+            cols = keep
+        dupes = [c for c in cols if c in panel.columns]
+        f = f.drop(columns=dupes) if dupes else f
+        panel = panel.merge(f, on="date", how="left")
+
     # Forward-fill slow series and stamp their true as-of date
     for cols in SLOW.values():
         for c in cols:
@@ -72,7 +100,8 @@ def main():
                 panel[f"{c}_asof"] = asof.dt.strftime("%Y-%m-%d")
 
     # Now drop back to business days, after the fills have propagated.
-    grid = pd.bdate_range(panel["date"].min(), panel["date"].max())
+    start = max(panel["date"].min(), pd.Timestamp(START_FLOOR))
+    grid = pd.bdate_range(start, panel["date"].max())
     panel = panel[panel["date"].isin(grid)].reset_index(drop=True)
 
     # Daily market series: ffill at most 5 sessions, so a stale feed shows up
