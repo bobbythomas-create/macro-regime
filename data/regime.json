@@ -1,0 +1,21 @@
+{
+  "asof": "2026-12-10",
+  "posture": "CAUTIOUS",
+  "risk_score": 68.0,
+  "size_multiplier": 0.6,
+  "band": "Macro regime: CAUTIOUS (68/100). Size longs at 60% of normal.",
+  "dispersion": "SYSTEMIC",
+  "drivers": [
+    "CCC tripped at 13.69% vs 9.7%, weighted 1.00 (SYSTEMIC)",
+    "CCC at the 99th percentile of its own history, floor applied regardless of dispersion",
+    "Broad HY at 3.65%, above the 3.5% re-risk line but below danger",
+    "Gate A2 reversed: the Fed is hiking, so his three-gate exit sequence is not complete. Noted, not scored.",
+    "Net liquidity down $78bn over 13 weeks"
+  ],
+  "gate_summary": {
+    "A1": "FIRED",
+    "A2": "UN_FIRED",
+    "A3": "FIRED"
+  },
+  "caveat": "Posture, not a forecast. n=2 for India and 3 to 4 for the US on every base rate behind these thresholds. No probability of a crash is implied or emitted."
+}

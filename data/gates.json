@@ -1,0 +1,116 @@
+{
+  "asof": "2026-12-10",
+  "gates": [
+    {
+      "id": "A1",
+      "label": "RRP drained to zero",
+      "state": "FIRED",
+      "fired_on": "2025-11-03",
+      "days_since": 402,
+      "value": 0.281,
+      "unit": "$bn",
+      "asof": "2026-12-09",
+      "dead_variable": true,
+      "note": "Spent. Cannot carry new information; net liquidity replaces it as the live gauge.",
+      "rearm_at": "RRP back above $25bn"
+    },
+    {
+      "id": "A2",
+      "label": "Fed begins cutting",
+      "state": "UN_FIRED",
+      "fired_on": "2019-08-01",
+      "days_since": 2688,
+      "value": 4.0,
+      "unit": "% target upper",
+      "asof": "2026-12-09",
+      "last_move_bp": 25,
+      "last_move_on": "2026-09-17",
+      "note": "Reversed. Last move was a hike of 25bp on 2026-09-17. The condition required the Fed to be cutting; it is tightening.",
+      "rearm_at": "a fresh cut after the current hiking run"
+    },
+    {
+      "id": "A3",
+      "label": "Yield curve un-inverts",
+      "state": "FIRED",
+      "fired_on": "2025-10-17",
+      "days_since": 419,
+      "value": 0.54,
+      "unit": "% (10Y minus 3M)",
+      "asof": "2026-12-10",
+      "distance_to_reinvert_bp": 54,
+      "chg_21d_bp": -14,
+      "longest_inversion_days": 558,
+      "longest_inversion_from": "2022-10-25",
+      "note": "Positive and clear of the re-arm band.",
+      "rearm_at": "10Y minus 3M back below zero"
+    }
+  ],
+  "base_rates": {
+    "long_inversions_over_500_days": {
+      "n": 4,
+      "cases": [
+        {
+          "year": "1929",
+          "outcome": "Great Depression",
+          "drawdown": "Dow -89%"
+        },
+        {
+          "year": "1972-73",
+          "outcome": "1973-74 recession",
+          "drawdown": "S&P -48%"
+        },
+        {
+          "year": "2006-07",
+          "outcome": "2008 GFC",
+          "drawdown": "S&P -52%, Nifty -60%"
+        },
+        {
+          "year": "2022-24",
+          "outcome": "pending",
+          "drawdown": "780 days, longest on record"
+        }
+      ],
+      "caveat": "n=4 across 100 years. Directional prior, not a statistic."
+    },
+    "lag_last_gate_to_nifty_top_months": {
+      "n": 2,
+      "cases": [
+        {
+          "cycle": "2007-08",
+          "uninvert_to_top": 5,
+          "first_cut_to_top": 4
+        },
+        {
+          "cycle": "2019-20",
+          "uninvert_to_top": 3,
+          "first_cut_to_top": 5
+        }
+      ],
+      "caveat": "n=2 for India. The 2019-20 case was cut short by COVID, so the lag is arguably censored, not observed."
+    },
+    "nifty_rally_after_inversion": {
+      "n": 3,
+      "cases": [
+        {
+          "from": "Jul 2006",
+          "to": "Jan 2008",
+          "nifty": "+109%",
+          "months": 17
+        },
+        {
+          "from": "May 2019",
+          "to": "Jan 2020",
+          "nifty": "+13%",
+          "months": 8
+        },
+        {
+          "from": "Oct 2022",
+          "to": "ongoing",
+          "nifty": "+29% and counting",
+          "months": null
+        }
+      ],
+      "caveat": "Transcript audio garbles these as 133%. The NotebookLM summary tables carry the corrected figures, used here."
+    }
+  }
+}

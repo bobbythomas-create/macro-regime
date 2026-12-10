@@ -1,0 +1,54 @@
+{
+  "asof": "2026-12-10",
+  "triggers": [
+    {
+      "key": "ccc_oas",
+      "label": "CCC & lower OAS",
+      "value": 13.69,
+      "threshold": 9.7,
+      "state": "TRIPPED",
+      "distance": -3.99,
+      "distance_pct_of_threshold": -41.1,
+      "source": "Video 4: '3 of 4 times a major crash started only after CCC spreads hit ~9.7 to 10%'",
+      "dispersion_verdict": "SYSTEMIC",
+      "effective_weight": 1.0
+    },
+    {
+      "key": "hy_oas",
+      "label": "Overall HY OAS",
+      "value": 3.65,
+      "threshold": 5.0,
+      "state": "CLEAR",
+      "distance": 1.35,
+      "distance_pct_of_threshold": 27.0,
+      "source": "Video 4 danger band; Video 2 re-risk below 3.5 / 3.0; Video 2 'recessions only after HY went above 10%'",
+      "rerisk_at": 3.5,
+      "rerisk_met": false
+    },
+    {
+      "key": "move",
+      "label": "MOVE index",
+      "value": 88.74,
+      "threshold": 120.0,
+      "state": "CLEAR",
+      "distance": 31.26,
+      "distance_pct_of_threshold": 26.1,
+      "source": "Videos 2 and 3: above 100 high, above 120 dangerously high and cut equity, below 100 add equity",
+      "rerisk_at": 100.0,
+      "rerisk_met": true
+    }
+  ],
+  "dispersion": {
+    "verdict": "SYSTEMIC",
+    "ccc_weight": 1.0,
+    "note": "CCC is extreme and both BB and IG confirm. This is the configuration his base rates were drawn from.",
+    "ccc_oas": 13.69,
+    "hy_oas": 3.65,
+    "ig_oas": 0.95,
+    "ccc_pctile": 99.0,
+    "bb_pctile": 92.5,
+    "ig_pctile": 80.0,
+    "ratio_ccc_hy": 3.75,
+    "rungs_confirming": 2
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "stooq": {
+    "gold": "empty or too short",
+    "silver": "empty or too short",
+    "copper": "empty or too short",
+    "dxy_futures": "empty or too short"
+  },
+  "nifty_crossfetch": {
+    "source_mb": 9.1,
+    "slim_kb": 96,
+    "rows": 1965,
+    "cols": [
+      "nifty_close",
+      "niftynext50",
+      "midcap150_close",
+      "nifty500_close",
+      "nifty_chg_pct"
+    ]
+  },
+  "nifty_backfill": "FAILED: name 'backfill_nifty_long' is not defined",
+  "fetched_utc": "2026-12-10T18:41:06Z"
+}
