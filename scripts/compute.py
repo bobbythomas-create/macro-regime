@@ -40,8 +40,13 @@ def main():
     # Daily weekday grid from first observation to latest across all sources
     ends = [daily["date"].max()]
     frames = {}
+    # nifty_long is the Stooq-backfilled splice; nifty_slim is the
+    # cross-fetch alone. Prefer long, fall back to slim, never load both.
+    nifty_src = ("nifty_long.csv"
+                 if os.path.exists(os.path.join(DATA, "nifty_long.csv"))
+                 else "nifty_slim.csv")
     for nm in ("fred_w.csv", "fred_m.csv", "move.csv", "markets.csv",
-               "nifty_long.csv", "ccc_history_full.csv"):
+               nifty_src, "ccc_history_full.csv"):
         f = _read(nm)
         if f is not None:
             frames[nm] = f
@@ -65,6 +70,10 @@ def main():
                 panel["ccc_oas"] = panel["_ccc_recovered"]
             panel = panel.drop(columns=["_ccc_recovered"])
             continue
+        if nm == "nifty_slim.csv":
+            keep = [c for c in cols if c.startswith(("nifty", "midcap"))]
+            f = f[["date"] + keep]
+            cols = keep
         dupes = [c for c in cols if c in panel.columns]
         f = f.drop(columns=dupes) if dupes else f
         panel = panel.merge(f, on="date", how="left")

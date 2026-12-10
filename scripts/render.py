@@ -120,6 +120,14 @@ def main():
         return json.load(open(p)) if os.path.exists(p) else {}
 
     gates, trigs, reg = load("gates.json"), load("triggers.json"), load("regime.json")
+    mv_status = load("move_status.json")
+
+    # Stooq is blocked from Actions, so MOVE history can be a single quote.
+    # Fall back to the realised-vol proxy for the SHAPE, keep the real value
+    # for the LEVEL, and label the chart for whichever is drawn.
+    mv_real = int(df["move"].notna().sum()) if "move" in df.columns else 0
+    use_proxy = mv_real < 250 and "move_proxy_raw" in df.columns
+    anchors = (mv_status.get("proxy_anchors") or {})
     claude_note = json.load(open(note_path)) if note_path and os.path.exists(note_path) else {}
     last = df.iloc[-1]
 
@@ -170,8 +178,10 @@ def main():
             "ratio":      {"r": series(df, "ratio_ccc_hy", weekly=True)},
             "curve":      {"c": series(df, "curve_10y_3m", weekly=True)},
             "curve_2y":   {"c": series(df, "curve_10y_3m", S2Y)},
-            "move":       {"m": series(df, "move", weekly=True)},
-            "move_2y":    {"m": series(df, "move", S2Y)},
+            "move":       {"m": series(df, "move_proxy_raw" if use_proxy
+                                        else "move", weekly=True)},
+            "move_2y":    {"m": series(df, "move_proxy_raw" if use_proxy
+                                        else "move", S2Y)},
             "rates":      {"y10": series(df, "ust_10y", S2Y),
                            "ffr": series(df, "fed_funds_target_upper", S2Y)},
             "netliq":     {"n": series(df, "net_liquidity_bn", weekly=True)},
@@ -182,6 +192,15 @@ def main():
             "gsr":        {"r": series(df, "gold_silver_ratio", weekly=True)},
         },
         "recessions": bands(df, start=None, weekly=True),
+        "move_meta": {
+            "real_points": mv_real,
+            "using_proxy": bool(use_proxy),
+            "high_equiv": round(anchors.get("proxy_high_equiv"), 1)
+                          if anchors.get("proxy_high_equiv") else 100.0,
+            "danger_equiv": round(anchors.get("proxy_danger_equiv"), 1)
+                            if anchors.get("proxy_danger_equiv") else 120.0,
+            "attempts": (mv_status.get("attempts") or {}),
+        },
         "palette": PAL,
         "state_color": STATE_COLOR, "state_icon": STATE_ICON,
     }
@@ -291,6 +310,7 @@ footer{margin-top:18px;padding-top:11px;border-top:1px solid var(--line);
 </div>
 <script>
 const D = __PAYLOAD__;
+const MM = D.move_meta || {using_proxy:false,high_equiv:100,danger_equiv:120};
 const $ = (t,a={},...k)=>{const e=document.createElement(t);
   for(const[p,v]of Object.entries(a)){if(p==="html")e.innerHTML=v;else if(p==="cls")e.className=v;else e.setAttribute(p,v)}
   k.flat().forEach(c=>c!=null&&e.append(c));return e};
@@ -461,11 +481,13 @@ function dispCard(){
   c.append($("div",{cls:"sub"},"CCC weighted at "+nf(d.ccc_weight,2)
     +" · "+(d.rungs_confirming??0)+" of 2 rungs confirming"));
   const t=$("table",{style:"margin-top:9px"},$("thead",{},$("tr",{},
-    $("th",{},"Rung"),$("th",{cls:"n"},"OAS %"),$("th",{cls:"n"},"Pctile"))));
+    $("th",{},"Rung"),$("th",{cls:"n"},"OAS %"),
+    $("th",{cls:"n"},(D.dispersion||{}).percentiles_trustworthy===false?"Pctile":"Pctile"))));
   const b=$("tbody");
   [["CCC & lower","ccc_oas","ccc_oas_pctile"],["BB","bb_oas","bb_oas_pctile"],
    ["IG","ig_oas","ig_oas_pctile"]].forEach(([n,v,p])=>b.append($("tr",{},
-    $("td",{},n),$("td",{cls:"n"},nf(L[v],2)),$("td",{cls:"n"},nf(L[p],0)))));
+    $("td",{},n),$("td",{cls:"n"},nf(L[v],2)),
+    $("td",{cls:"n"},d.percentiles_trustworthy===false?"n/a":nf(L[p],0)))));
   t.append(b); c.append(t);
   c.append($("div",{cls:"mnote",style:"margin-top:7px"},d.note||""));
   return c}
@@ -482,6 +504,14 @@ const TABS={
     kpi("MOVE",nf(L.move,1),"danger above 120",""),
     kpi("10Y − 3M",nf(L.curve_10y_3m,2),nf(L.curve_21d_chg_bp,0)+"bp over 21d","%")));
   f.append($("div",{cls:"grid g2"},meters(),dispCard()));
+  if((D.dispersion||{}).percentiles_trustworthy===false)
+    f.append($("div",{cls:"warn"},$("b",{},"Percentiles are suppressed. "),
+      "FRED truncated the whole ICE BofA OAS family to a rolling 3-year window in "
+      +"April 2026, so only "+(D.dispersion.history_years)+"y of credit history is "
+      +"available. On that window investment grade at "+nf(L.ig_oas,2)+"% ranks near "
+      +"its 79th percentile while being historically tight. Rungs are therefore judged "
+      +"against long-run reference levels, not percentiles, and the extremity floor is "
+      +"switched off."));
   f.append($("div",{cls:"grid g2"},gatesCard(),
     cardChart("CCC & lower OAS, 2y","daily",[{name:"CCC",data:C.ccc_2y.ccc,color:"o1",area:1}],
       {h:185,rules:[{y:9.7,label:"9.7 danger",color:"critical"},{y:10,color:"critical"}],
@@ -557,6 +587,13 @@ const TABS={
       [{name:"10Y − 3M",data:C.curve_2y.c,color:"s1"}],
       {h:175,rules:[{y:0,label:"inversion",color:"critical"},
         {y:.75,label:"0.75 re-arm band",color:"serious"}]})));
+  if(MM.using_proxy) f.append($("div",{cls:"warn"},$("b",{},"MOVE history is a proxy. "),
+    "Only "+MM.real_points+" real MOVE observation(s) were retrievable: ICE licenses the "
+    +"index and the free source is blocked from the build runner. The current value "
+    +"is real; the history line is 20-day annualised realised volatility of the 10-year "
+    +"yield, percentile-matched so "+MM.high_equiv+" stands in for 100 and "
+    +MM.danger_equiv+" for 120. His literal 100 and 120 lines do not apply to it. "
+    +"Real observations accumulate one per day from here."));
   f.append($("div",{cls:"grid g2"},
     cardChart("MOVE, full history","weekly · shaded = NBER recession",
       [{name:"MOVE",data:C.move.m,color:"s4"}],

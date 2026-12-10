@@ -51,7 +51,11 @@ def from_alfred():
     url = ("https://alfred.stlouisfed.org/graph/alfredgraph.csv"
            f"?id=BAMLH0A3HYC&vintage_date={PRE_TRUNCATION_VINTAGE}"
            "&cosd=1996-12-31")
-    df = pd.read_csv(io.BytesIO(_get(url)))
+    raw = _get(url)
+    try:
+        df = pd.read_csv(io.BytesIO(raw))
+    except UnicodeDecodeError:
+        df = pd.read_csv(io.BytesIO(raw), encoding="latin-1")
     datecol = next((c for c in df.columns
                     if c.strip().lower() in ("date", "observation_date")),
                    df.columns[0])
@@ -70,7 +74,15 @@ def from_alfred():
 def reconstruct():
     url = ("https://fred.stlouisfed.org/graph/fredgraph.csv"
            "?id=BAMLH0A3HYCEY,DGS10,DGS5&cosd=1996-12-31")
-    df = pd.read_csv(io.BytesIO(_get(url)))
+    # FRED occasionally answers with a latin-1 error page; strict utf-8
+    # decoding then kills the step before it can report anything useful.
+    raw = _get(url)
+    try:
+        df = pd.read_csv(io.BytesIO(raw))
+    except UnicodeDecodeError:
+        df = pd.read_csv(io.BytesIO(raw), encoding="latin-1")
+    if df.shape[1] < 2:
+        raise RuntimeError(f"unexpected response, {df.shape[1]} column(s)")
     datecol = next((c for c in df.columns
                     if c.strip().lower() in ("date", "observation_date")),
                    df.columns[0])

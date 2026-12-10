@@ -24,7 +24,8 @@ import sys
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from series_config import BASE_RATES, THRESHOLDS
+from series_config import (BASE_RATES, LONG_RUN_CREDIT,
+                           MIN_YEARS_FOR_PCTILE, THRESHOLDS)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
@@ -59,9 +60,12 @@ def gate_rrp(df, today):
     if not funded.empty:
         peak_date = s.loc[funded.index[0]:].idxmax()
         after = s.loc[peak_date:]
+        # Quarter-end window dressing spikes the facility for a day or two.
+        # Requiring 20 consecutive sub-threshold sessions pushed the fire date
+        # more than a year late, so judge the 20-session MEAN instead.
         for d in after[after < RRP_DRAINED_BN].index:
             win = after.loc[d:].head(20)
-            if len(win) >= 20 and (win < RRP_DRAINED_BN).all():
+            if len(win) >= 20 and win.mean() < RRP_DRAINED_BN:
                 fire = d
                 break
     d, v = _last(s)
@@ -90,16 +94,20 @@ def gate_fed(df, today):
         return {"id": "A2", "state": "ARMED", "note": "no policy move on record"}
 
     # First cut that began the most recent easing run
+    # The start of the MOST RECENT easing run. Walking forward and resetting
+    # on every hike leaves run_start empty once the cycle flips, and the old
+    # fallback to cuts.index[0] then reported the first cut in all history.
     first_cut, cuts = None, moves[moves < 0]
     if not cuts.empty:
-        # walk back from the latest move to find the start of the cut run
-        run_start = None
+        run_start, last_run = None, None
         for d, m in moves.items():
-            if m < 0 and run_start is None:
-                run_start = d
+            if m < 0:
+                if run_start is None:
+                    run_start = d
+                last_run = run_start
             elif m > 0:
                 run_start = None
-        first_cut = run_start if run_start is not None else cuts.index[0]
+        first_cut = run_start if run_start is not None else last_run
 
     last_d, last_m = moves.index[-1], float(moves.iloc[-1])
     hiking = last_m > 0
@@ -186,24 +194,56 @@ def gate_curve(df, today):
 
 
 # --------------------------------------------------------- dispersion filter
+def _history_years(df, col):
+    s = df[["date", col]].dropna() if col in df.columns else None
+    if s is None or s.empty:
+        return 0.0
+    return (s["date"].max() - s["date"].min()).days / 365.25
+
+
 def dispersion(df):
-    """Is CCC stress confirmed by the rest of the credit ladder?"""
-    r = df.dropna(subset=["ccc_oas"]).iloc[-1] if "ccc_oas" in df.columns else None
-    if r is None:
-        return {"verdict": "UNKNOWN", "note": "no CCC data"}
+    """Is CCC stress confirmed by the rest of the credit ladder?
+
+    Two modes. With a long history, rungs confirm on percentile rank. With a
+    short one, percentiles are worthless (FRED's 3-year window puts
+    historically tight IG in its 79th percentile), so confirmation falls back
+    to absolute long-run reference levels. The mode used is always reported.
+    """
+    if "ccc_oas" not in df.columns or df["ccc_oas"].dropna().empty:
+        return {"verdict": "UNKNOWN", "ccc_weight": 1.0,
+                "note": "no CCC data", "mode": "none"}
+    r = df.dropna(subset=["ccc_oas"]).iloc[-1]
 
     def g(c):
         v = r.get(c)
-        return None if pd.isna(v) else float(v)
+        return None if v is None or pd.isna(v) else float(v)
 
-    ccc_p, bb_p, ig_p = g("ccc_oas_pctile"), g("bb_oas_pctile"), g("ig_oas_pctile")
-    ccc, hy, ig = g("ccc_oas"), g("hy_oas"), g("ig_oas")
-    ratio = g("ratio_ccc_hy")
+    years = _history_years(df, "ccc_oas")
+    long_hist = years >= MIN_YEARS_FOR_PCTILE
+    ccc, hy, ig, bb = g("ccc_oas"), g("hy_oas"), g("ig_oas"), g("bb_oas")
 
-    confirmed = sum(
-        1 for p in (bb_p, ig_p) if p is not None and p >= 70
-    )
-    ccc_hot = ccc_p is not None and ccc_p >= 85
+    if long_hist:
+        mode = "percentile"
+        ccc_p, bb_p, ig_p = (g("ccc_oas_pctile"), g("bb_oas_pctile"),
+                             g("ig_oas_pctile"))
+        confirmed = sum(1 for p in (bb_p, ig_p) if p is not None and p >= 70)
+        ccc_hot = ccc_p is not None and ccc_p >= 85
+        detail = (f"BB {bb_p:.0f}th, IG {ig_p:.0f}th percentile"
+                  if bb_p is not None and ig_p is not None else "")
+    else:
+        mode = "absolute"
+        ccc_p = bb_p = ig_p = None
+        confirmed = 0
+        for col, val in (("bb_oas", bb), ("ig_oas", ig)):
+            lvl = LONG_RUN_CREDIT.get(col, {}).get("normal")
+            if val is not None and lvl is not None and val >= lvl:
+                confirmed += 1
+        ccc_hot = (ccc is not None
+                   and ccc >= LONG_RUN_CREDIT["ccc_oas"]["normal"] * 0.97)
+        detail = (f"BB {bb:.2f}% vs {LONG_RUN_CREDIT['bb_oas']['normal']}% "
+                  f"normal, IG {ig:.2f}% vs "
+                  f"{LONG_RUN_CREDIT['ig_oas']['normal']}% normal"
+                  if bb is not None and ig is not None else "")
 
     if ccc_hot and confirmed == 0:
         verdict, mult = "IDIOSYNCRATIC", 0.35
@@ -221,14 +261,22 @@ def dispersion(df):
     else:
         verdict, mult = "CALM", 1.00
         note = "CCC is not at an extreme. No filter applied."
+    if detail:
+        note += " " + detail + "."
+    if not long_hist:
+        note += (f" History is only {years:.1f}y, so rungs are judged against "
+                 "long-run reference levels, not percentiles.")
 
     return {
         "verdict": verdict, "ccc_weight": mult, "note": note,
-        "ccc_oas": ccc, "hy_oas": hy, "ig_oas": ig,
+        "mode": mode, "history_years": round(years, 1),
+        "percentiles_trustworthy": bool(long_hist),
+        "ccc_oas": ccc, "hy_oas": hy, "ig_oas": ig, "bb_oas": bb,
         "ccc_pctile": round(ccc_p, 1) if ccc_p is not None else None,
         "bb_pctile": round(bb_p, 1) if bb_p is not None else None,
         "ig_pctile": round(ig_p, 1) if ig_p is not None else None,
-        "ratio_ccc_hy": round(ratio, 2) if ratio is not None else None,
+        "ratio_ccc_hy": (round(ccc / hy, 2)
+                         if ccc is not None and hy else None),
         "rungs_confirming": confirmed,
     }
 
@@ -290,10 +338,14 @@ def regime(gates, trigs, disp, df):
                        f"weighted {disp['ccc_weight']:.2f} ({disp['verdict']})")
     # An extreme is an extreme. Idiosyncratic stress can still become systemic,
     # so a 95th-percentile CCC reading carries a floor the filter cannot remove.
-    if (disp.get("ccc_pctile") or 0) >= 95:
+    if disp.get("percentiles_trustworthy") and (disp.get("ccc_pctile") or 0) >= 95:
         risk += 10
         drivers.append(f"CCC at the {disp['ccc_pctile']:.0f}th percentile of "
                        "its own history, floor applied regardless of dispersion")
+    elif not disp.get("percentiles_trustworthy"):
+        drivers.append(f"Percentile floor suspended: only "
+                       f"{disp.get('history_years')}y of credit history on "
+                       "FRED, so a percentile would overstate extremity")
 
     hy = tmap.get("hy_oas", {})
     if hy.get("state") == "TRIPPED":
