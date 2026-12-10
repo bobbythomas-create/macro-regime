@@ -1,4 +1,4 @@
 {
   "alfred": "FAILED: alfred returned only 582 rows",
-  "reconstruct": "FAILED: 'utf-8' codec can't decode byte 0x95 in position 11: invalid start byte"
+  "reconstruct": "FAILED: Error tokenizing data. C error: Expected 1 fields in line 3, saw 2\n"
 }

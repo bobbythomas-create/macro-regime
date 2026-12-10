@@ -10,8 +10,8 @@
       "distance": -3.99,
       "distance_pct_of_threshold": -41.1,
       "source": "Video 4: '3 of 4 times a major crash started only after CCC spreads hit ~9.7 to 10%'",
-      "dispersion_verdict": "SYSTEMIC",
-      "effective_weight": 1.0
+      "dispersion_verdict": "IDIOSYNCRATIC",
+      "effective_weight": 0.35
     },
     {
       "key": "hy_oas",
@@ -39,16 +39,20 @@
     }
   ],
   "dispersion": {
-    "verdict": "SYSTEMIC",
-    "ccc_weight": 1.0,
-    "note": "CCC is extreme and both BB and IG confirm. This is the configuration his base rates were drawn from.",
+    "verdict": "IDIOSYNCRATIC",
+    "ccc_weight": 0.35,
+    "note": "CCC is extreme while BB and IG sit tight. Characteristic of one sector repricing its own leverage, not a broad default cycle. CCC is discounted, not ignored. BB 2.17% vs 3.2% normal, IG 0.95% vs 1.5% normal. History is only 3.0y, so rungs are judged against long-run reference levels, not percentiles.",
+    "mode": "absolute",
+    "history_years": 3.0,
+    "percentiles_trustworthy": false,
     "ccc_oas": 13.69,
     "hy_oas": 3.65,
     "ig_oas": 0.95,
-    "ccc_pctile": 99.0,
-    "bb_pctile": 92.5,
-    "ig_pctile": 80.0,
+    "bb_oas": 2.17,
+    "ccc_pctile": null,
+    "bb_pctile": null,
+    "ig_pctile": null,
     "ratio_ccc_hy": 3.75,
-    "rungs_confirming": 2
+    "rungs_confirming": 0
   }
 }
