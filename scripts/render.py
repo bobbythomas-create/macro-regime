@@ -194,6 +194,107 @@ def episode_payload(gates):
             "caveat": bt.get("caveat", "")}
 
 
+# The instrument set the correlation tools work over.
+ASSETS = [
+    ("nifty_close", "Nifty"), ("ccc_oas", "CCC"), ("bb_oas", "BB"),
+    ("b_oas", "B"), ("ig_oas", "IG"), ("hy_oas", "HY"),
+    ("disp_ccc_bb", "CCC-BB"), ("move", "MOVE"), ("vix", "VIX"),
+    ("curve_10y_3m", "Curve"), ("ust_10y", "UST10Y"),
+    ("ust_10y_real", "Real10Y"), ("net_liquidity_bn", "NetLiq"),
+    ("dxy_tv", "DXY"), ("inr_per_usd", "INR"), ("gold", "Gold"),
+    ("silver", "Silver"), ("copper", "Copper"), ("wti", "WTI"),
+]
+
+
+def analytics_payload(df):
+    """Correlation matrix, partial correlation, factor loadings, rolling and
+    conditional correlation.
+
+    Everything is computed on WEEKLY CHANGES. Correlating levels of two
+    trending series manufactures a large number out of drift alone, and the
+    curve crosses zero so a percentage change there is meaningless.
+    """
+    import numpy as np
+    cols = [c for c, _ in ASSETS if c in df.columns]
+    names = {c: n for c, n in ASSETS}
+    w = df.set_index("date").resample("W-FRI").last()[cols]
+    chg = w.diff()
+
+    def mat(frame, min_n=120):
+        C = frame.corr(min_periods=min_n)
+        return [[None if pd.isna(C.iloc[i, j]) else round(float(C.iloc[i, j]), 2)
+                 for j in range(len(C))] for i in range(len(C))]
+
+    labels = [names[c] for c in cols]
+    raw = mat(chg)
+
+    # Partial correlation: invert the covariance of the complete-case block.
+    sub = chg[cols].dropna()
+    partial, pcols = None, []
+    if len(sub) > 200:
+        z = (sub - sub.mean()) / sub.std()
+        inv = np.linalg.pinv(z.cov().values)
+        d = np.sqrt(np.diag(inv))
+        P = -inv / np.outer(d, d)
+        np.fill_diagonal(P, 1.0)
+        pcols = [names[c] for c in sub.columns]
+        partial = [[round(float(P[i, j]), 2) for j in range(len(P))]
+                   for i in range(len(P))]
+
+    # Factor structure on the same complete-case block.
+    factors = []
+    if len(sub) > 200:
+        z = (sub - sub.mean()) / sub.std()
+        ev, evec = np.linalg.eigh(z.corr().values)
+        o = np.argsort(ev)[::-1]
+        ev, evec = ev[o], evec[:, o]
+        var = ev / ev.sum() * 100
+        for i in range(min(5, len(ev))):
+            load = sorted(
+                [{"label": names[c], "v": round(float(evec[k, i]), 2)}
+                 for k, c in enumerate(sub.columns)],
+                key=lambda d: -abs(d["v"]))[:6]
+            factors.append({"pc": f"PC{i+1}", "var": round(float(var[i]), 1),
+                            "cum": round(float(var[:i+1].sum()), 1),
+                            "loadings": load})
+
+    # Rolling 104-week correlation vs Nifty, so stability is visible.
+    roll = {}
+    if "nifty_close" in chg.columns:
+        for c in cols:
+            if c == "nifty_close":
+                continue
+            r = chg["nifty_close"].rolling(104, min_periods=60).corr(chg[c]).dropna()
+            if len(r) > 20:
+                roll[names[c]] = [[int(t.timestamp() // 86400), round(float(v), 3)]
+                                  for t, v in r.items()]
+
+    # Conditional correlation: split by the sign of a third asset's weekly move.
+    cond = {}
+    for ck, cname in (("dxy_tv", "DXY"), ("ust_10y", "UST10Y"),
+                      ("vix", "VIX"), ("net_liquidity_bn", "NetLiq")):
+        if ck not in chg.columns:
+            continue
+        up, dn = chg[chg[ck] > 0], chg[chg[ck] <= 0]
+        rows = []
+        for c in cols:
+            if c in ("nifty_close", ck):
+                continue
+            a_ = up[["nifty_close", c]].dropna()
+            b_ = dn[["nifty_close", c]].dropna()
+            if len(a_) < 40 or len(b_) < 40:
+                continue
+            ra = float(a_["nifty_close"].corr(a_[c]))
+            rb = float(b_["nifty_close"].corr(b_[c]))
+            rows.append({"label": names[c], "up": round(ra, 2),
+                         "down": round(rb, 2), "gap": round(ra - rb, 2)})
+        rows.sort(key=lambda d: -abs(d["gap"]))
+        cond[cname] = rows
+    return {"labels": labels, "raw": raw, "partial": partial,
+            "partial_labels": pcols, "factors": factors, "rolling": roll,
+            "conditional": cond, "n_weeks": int(len(sub))}
+
+
 def main():
     out_path = (sys.argv[sys.argv.index("--out") + 1]
                 if "--out" in sys.argv else
@@ -285,6 +386,7 @@ def main():
             "dxy":        {"d": series(df, "dxy_tv", weekly=True)},
             "inr":        {"i": series(df, "inr_per_usd", weekly=True)},
         },
+        "analytics": analytics_payload(df),
         "overlay": overlay_payload(df),
         "dist": dist_payload(df),
         "episodes": episode_payload(gates),
@@ -332,7 +434,7 @@ TEMPLATE = r'''<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-text-size-adjust:100%}
 body{background:var(--bg);color:var(--tx);
-  font:12.5px/1.5 var(--mono);font-variant-numeric:tabular-nums;
+  font:13.5px/1.55 var(--mono);font-variant-numeric:tabular-nums;
   -webkit-font-smoothing:antialiased;padding:0 0 44px;letter-spacing:-0.1px}
 .wrap{max-width:1320px;margin:0 auto;padding:0 16px}
 
@@ -342,8 +444,8 @@ body{background:var(--bg);color:var(--tx);
 .statusbar .cell{padding:7px 12px;border-right:1px solid var(--line);
   display:flex;gap:7px;align-items:baseline;white-space:nowrap}
 .statusbar .cell:last-child{border-right:0;margin-left:auto}
-.statusbar k{color:var(--tx3);font-size:10px;text-transform:uppercase;letter-spacing:.09em}
-.statusbar v{font-weight:600;font-size:12.5px}
+.statusbar k{color:var(--tx3);font-size:11px;text-transform:uppercase;letter-spacing:.09em}
+.statusbar v{font-weight:700;font-size:13.5px}
 
 header{padding:15px 0 11px;display:flex;flex-wrap:wrap;gap:10px;
   align-items:baseline;justify-content:space-between}
@@ -355,7 +457,7 @@ h1 span{color:var(--tx3);font-weight:400;font-size:11px;margin-left:10px;
 nav{display:flex;gap:0;flex-wrap:wrap;border:1px solid var(--line);
   border-bottom:0;background:var(--surface);margin-top:12px}
 nav button{background:none;border:0;border-right:1px solid var(--line);
-  color:var(--tx3);font:600 11px/1 var(--mono);letter-spacing:.09em;
+  color:var(--tx3);font:600 12px/1 var(--mono);letter-spacing:.09em;
   text-transform:uppercase;padding:10px 14px;cursor:pointer;white-space:nowrap}
 nav button:hover{color:var(--tx);background:var(--surface2)}
 nav button[aria-selected=true]{color:var(--bg);background:var(--tx)}
@@ -369,11 +471,11 @@ nav button[aria-selected=true]{color:var(--bg);background:var(--tx)}
 .band .txt b{color:var(--tx);font-weight:600}
 
 .grid{display:grid;gap:9px;margin-bottom:11px;align-items:start}
-.g2{grid-template-columns:repeat(auto-fit,minmax(310px,1fr))}
-.g3{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
-.g4{grid-template-columns:repeat(auto-fit,minmax(168px,1fr))}
+.g2{grid-template-columns:1fr}
+.g3{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
 .card{background:var(--surface);border:1px solid var(--line);padding:10px 12px 11px;min-width:0}
-.card h3{font-size:10px;font-weight:700;color:var(--tx3);text-transform:uppercase;
+.card h3{font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;
   letter-spacing:.12em;margin-bottom:9px;padding-bottom:7px;
   border-bottom:1px solid var(--line);display:flex;justify-content:space-between;
   gap:8px;align-items:baseline}
@@ -381,11 +483,11 @@ nav button[aria-selected=true]{color:var(--bg);background:var(--tx)}
   text-transform:none;letter-spacing:.02em;opacity:.8}
 .kpi{font:700 23px/1.05 var(--mono);letter-spacing:-.5px}
 .kpi small{font:400 11px var(--mono);color:var(--tx3);margin-left:5px;letter-spacing:0}
-.sub{font-size:10.5px;color:var(--tx3);margin-top:5px;letter-spacing:.02em}
+.sub{font-size:11px;color:var(--tx3);margin-top:5px;letter-spacing:.02em}
 
-table{width:100%;border-collapse:collapse;font-size:11.5px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
 th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
-th{font-size:9.5px;font-weight:700;color:var(--tx3);text-transform:uppercase;
+th{font-size:10.5px;font-weight:700;color:var(--tx3);text-transform:uppercase;
   letter-spacing:.11em;white-space:nowrap}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 tbody tr:hover{background:var(--surface2)}
@@ -401,53 +503,67 @@ tr:last-child td{border-bottom:0}
 .track{height:6px;background:var(--surface2);border:1px solid var(--line);
   overflow:hidden;position:relative}
 .fill{height:100%}
-.mnote{font-size:9.5px;color:var(--tx3);margin-top:4px;letter-spacing:.02em}
+.mnote{font-size:10.5px;color:var(--tx3);margin-top:4px;letter-spacing:.02em}
 
 .chart{position:relative;width:100%}
 .chart svg{display:block;width:100%;height:auto;overflow:visible}
 .cross{position:absolute;inset:0;pointer-events:none}
 .tip{position:absolute;z-index:9;background:#000;border:1px solid var(--line2);
-  padding:7px 9px;font:11px/1.55 var(--mono);color:var(--tx);pointer-events:none;
+  padding:8px 10px;font:12px/1.55 var(--mono);color:var(--tx);pointer-events:none;
   white-space:nowrap;opacity:0;transition:opacity .07s;box-shadow:0 6px 20px rgba(0,0,0,.75)}
 .tip.on{opacity:1}
 .tip .d{color:var(--tx3);margin-bottom:4px;font-size:10px;letter-spacing:.06em}
 .tip .r{display:flex;gap:9px;align-items:center;justify-content:space-between}
 .tip .r u{width:8px;height:2.5px;text-decoration:none;flex:none}
 .tip .r b{font-weight:700;margin-left:auto}
-.lgd{display:flex;gap:13px;flex-wrap:wrap;font-size:10px;color:var(--tx2);
+.lgd{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--tx2);
   margin-top:8px;letter-spacing:.04em}
 .lgd span{display:inline-flex;align-items:center;gap:5px}
 .lgd i{width:10px;height:2.5px;display:inline-block}
 
-ul.k{list-style:none;font-size:11.5px}
-ul.k li{padding:4px 0 4px 14px;position:relative;color:var(--tx2);line-height:1.55}
+ul.k{list-style:none;font-size:12.5px}
+ul.k li{padding:5px 0 5px 15px;position:relative;color:var(--tx2);line-height:1.6}
 ul.k li:before{content:"\203A";position:absolute;left:2px;top:4px;color:var(--tx3)}
 .warn{background:var(--surface);border:1px solid var(--line);
-  border-left:3px solid var(--warning);padding:10px 12px;font-size:11.5px;
+  border-left:3px solid var(--warning);padding:11px 13px;font-size:12.5px;
   margin-bottom:11px;color:var(--tx2);line-height:1.6}
 .warn b{color:var(--tx);font-weight:700;letter-spacing:.04em}
 /* selector chips */
 .ctrl{background:var(--surface);border:1px solid var(--line);padding:9px 11px;margin-bottom:9px}
 .ctrlrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:7px}
 .ctrlrow:last-child{margin-bottom:0}
-.ctl{font-size:9.5px;color:var(--tx3);text-transform:uppercase;letter-spacing:.11em;
+.ctl{font-size:10.5px;color:var(--tx3);text-transform:uppercase;letter-spacing:.11em;
   margin-right:4px;min-width:118px}
 .chip{background:var(--surface2);border:1px solid var(--line2);color:var(--tx2);
-  font:600 10.5px/1 var(--mono);letter-spacing:.05em;padding:6px 10px;cursor:pointer}
+  font:600 11.5px/1 var(--mono);letter-spacing:.05em;padding:6px 10px;cursor:pointer}
 .chip:hover{color:var(--tx);border-color:var(--tx3)}
 .chip[aria-pressed=true]{background:var(--tx);color:var(--bg);border-color:var(--tx)}
 /* horizontal bars */
 .bars{display:flex;flex-direction:column;gap:7px}
 .bar{display:grid;grid-template-columns:118px 1fr 74px;gap:9px;align-items:center}
-.bl{font-size:11px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bl{font-size:12px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt{position:relative;height:13px;background:var(--surface2);border:1px solid var(--line)}
 .bt i{position:absolute;top:0;bottom:0;display:block}
 .bt .zero{position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--line2)}
-.bv{font-size:11px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.bv{font-size:12px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
 @media(max-width:600px){.bar{grid-template-columns:88px 1fr 60px;gap:6px}
   .ctl{min-width:0;width:100%}}
+.bar.hot .bl{color:var(--tx)}
+.hmwrap{position:relative;overflow-x:auto}
+.hm{display:grid;gap:1px}
+.hmh{height:58px;position:relative}
+.hmh span{position:absolute;bottom:4px;left:50%;transform-origin:left bottom;
+  transform:rotate(-60deg);font-size:10px;color:var(--tx3);white-space:nowrap}
+.hmr{font-size:10.5px;color:var(--tx2);display:flex;align-items:center;
+  justify-content:flex-end;padding-right:7px;white-space:nowrap}
+.hmc{aspect-ratio:1;cursor:crosshair;border:1px solid transparent}
+.hmc:hover{border-color:var(--tx)}
+.hmc.diag{opacity:.45}
+.hmscale{display:flex;gap:13px;margin-top:9px;font-size:10.5px;color:var(--tx3)}
+.hmscale span{display:inline-flex;align-items:center;gap:5px}
+.hmscale i{width:15px;height:11px;display:inline-block;border:1px solid var(--line)}
 footer{margin-top:16px;padding:11px 0 0;border-top:1px solid var(--line);
-  font-size:9.5px;color:var(--tx3);line-height:1.8;letter-spacing:.02em}
+  font-size:10.5px;color:var(--tx3);line-height:1.8;letter-spacing:.02em}
 @media(max-width:600px){
   body{font-size:12px}.kpi{font-size:19px}
   nav button{padding:9px 10px;font-size:10px}
@@ -468,6 +584,29 @@ footer{margin-top:16px;padding:11px 0 0;border-top:1px solid var(--line);
 const D = __PAYLOAD__;
 const MM = D.move_meta || {using_proxy:false,high_equiv:100,danger_equiv:120};
 const PT = (D.dispersion||{}).percentiles_trustworthy !== false;
+
+/* Colour allocation.
+
+   19 instruments cannot each get a hue: the validator fails any categorical
+   set past three on all-pairs CVD separation, and the design rule forbids
+   inventing more. So:
+     - SUPERIMPOSED overlay is capped at 3 series, using the only triple that
+       passes all-pairs (#338ced, #e76624, #00a888), plus direct end labels.
+     - STACKED mode has no cap, because each panel holds one series and
+       colour carries no identity at all.
+   A slot is held by an instrument while it stays selected, so deselecting
+   one never repaints the others. */
+const SLOTS=["s1","s2","s3"];
+const SLOT_MAX=SLOTS.length;
+const slotOf={};
+function claimSlot(key){
+  if(slotOf[key])return slotOf[key];
+  const used=new Set(Object.values(slotOf));
+  const free=SLOTS.find(c=>!used.has(c));
+  if(!free)return null;
+  slotOf[key]=free; return free;
+}
+function releaseSlot(key){ delete slotOf[key]; }
 /* A percentile is withheld when its own series is too short to rank against. */
 const pct_or=(v,alt)=>(v==null||isNaN(v))?alt:"pctile "+nf(v,0);
 const $ = (t,a={},...k)=>{const e=document.createElement(t);
@@ -475,6 +614,11 @@ const $ = (t,a={},...k)=>{const e=document.createElement(t);
   k.flat().forEach(c=>c!=null&&e.append(c));return e};
 const nf=(v,d=2)=>v==null||isNaN(v)?"—":Number(v).toLocaleString("en-IN",{minimumFractionDigits:d,maximumFractionDigits:d});
 const n0=v=>nf(v,0);
+/* 81th / 82nd / 83rd: a bare "th" suffix was wrong for 1, 2 and 3 */
+const ord=v=>{if(v==null||isNaN(v))return "\u2014";
+  const n=Math.round(v), t=n%100;
+  const sfx=(t>=11&&t<=13)?"th":["th","st","nd","rd"][n%10]||"th";
+  return n+sfx};
 const dstr=e=>new Date(e*86400000).toISOString().slice(0,10);
 const cvar=n=>getComputedStyle(document.documentElement).getPropertyValue("--"+n).trim()||n;
 const sc=s=>cvar(D.state_color[s]||"warning");
@@ -483,7 +627,10 @@ const tag=s=>$("span",{cls:"tag",style:`color:${sc(s)};background:${sc(s)}1f`},s
 
 /* ---------- line chart with the mandatory crosshair readout ---------- */
 function chart(host, specs, opt={}){
-  const H=opt.h||150, PL=42, PR=opt.pr||10, PT=10, PB=20, W=1000;
+  // PB was 20 with the date labels drawn at H-5, i.e. inside the plot area,
+  // so any line dipping low ran straight through the text. Labels now sit in
+  // a reserved strip below a baseline rule.
+  const H=opt.h||150, PL=46, PR=opt.pr||12, PT=12, PB=30, W=1000;
   const all=specs.flatMap(s=>s.data);
   if(!all.length){host.append($("div",{cls:"sub"},"no data"));return}
   const xs=all.map(p=>p[0]), ys=all.map(p=>p[1]);
@@ -516,9 +663,13 @@ function chart(host, specs, opt={}){
     stroke:r.color||cvar("critical"),"stroke-width":1.5,"stroke-dasharray":"5 4",opacity:.85}));
     if(r.label){const t=mk("text",{x:W-PR-2,y:Y(r.y)-4,"text-anchor":"end",fill:r.color||cvar("critical"),
       "font-size":9.5,"font-family":"ui-monospace,monospace"});t.textContent=r.label;svg.append(t)}});
-  [x0,(x0+x1)/2,x1].forEach((v,i)=>{const t=mk("text",{x:X(v),y:H-5,
-    "text-anchor":i==0?"start":i==2?"end":"middle",fill:cvar("tx3"),"font-size":10,
-    "font-family":"ui-monospace,monospace"});t.textContent=dstr(v).slice(0,7);svg.append(t)});
+  svg.append(mk("line",{x1:PL,x2:W-PR,y1:H-PB+6,y2:H-PB+6,
+    stroke:cvar("line2"),"stroke-width":1}));
+  [x0,x0+(x1-x0)/3,x0+2*(x1-x0)/3,x1].forEach((v,i,arr)=>{
+    const t=mk("text",{x:X(v),y:H-PB+19,
+      "text-anchor":i==0?"start":i==arr.length-1?"end":"middle",
+      fill:cvar("tx3"),"font-size":10.5,"font-family":"var(--mono)"});
+    t.textContent=dstr(v).slice(0,7);svg.append(t)});
 
   specs.forEach(s=>{ if(!s.data.length)return;
     const d=s.data.map((p,i)=>(i?"L":"M")+X(p[0]).toFixed(1)+" "+Y(p[1]).toFixed(1)).join(" ");
@@ -587,6 +738,8 @@ function hbars(host,items,opt={}){
   const max=opt.max!=null?opt.max:Math.max(...items.map(i=>Math.abs(i.v)),1);
   const signed=items.some(i=>i.v<0);
   const wrap=$("div",{cls:"bars"});
+  const tip=$("div",{cls:"tip"});
+  wrap.style.position="relative"; wrap.append(tip);
   items.forEach(it=>{
     const pct=Math.abs(it.v)/max*100, col=cvar(it.color||"s1");
     const row=$("div",{cls:"bar"});
@@ -598,6 +751,20 @@ function hbars(host,items,opt={}){
     if(signed)tr.append($("em",{cls:"zero"}));
     row.append(tr);
     row.append($("b",{cls:"bv"},opt.fmt?opt.fmt(it.v):nf(it.v,2)));
+    row.title=`${it.label}: ${opt.fmt?opt.fmt(it.v):nf(it.v,2)}`
+      +(it.note?"  \u00b7 "+it.note:"");
+    row.onmouseenter=()=>{row.classList.add("hot");
+      tip.innerHTML="";
+      tip.append($("div",{cls:"d"},it.label),
+        $("div",{cls:"r"},$("u",{style:`background:${col}`}),
+          $("span",{},opt.vlabel||"value"),
+          $("b",{},opt.fmt?opt.fmt(it.v):nf(it.v,2))));
+      if(it.note)tip.append($("div",{cls:"d",style:"margin:4px 0 0"},it.note));
+      tip.classList.add("on")};
+    row.onmousemove=e=>{const r=wrap.getBoundingClientRect();
+      tip.style.left=Math.min(r.width-160,e.clientX-r.left+12)+"px";
+      tip.style.top=(e.clientY-r.top+14)+"px"};
+    row.onmouseleave=()=>{row.classList.remove("hot");tip.classList.remove("on")};
     wrap.append(row)});
   host.append(wrap);
   if(opt.note)host.append($("div",{cls:"mnote"},opt.note));
@@ -634,7 +801,29 @@ function histogram(host,d,opt={}){
     "text-anchor":i==0?"start":i==2?"end":"middle",fill:cvar("tx3"),
     "font-size":9.5,"font-family":"var(--mono)"});
     t.textContent=nf(v,0)+"%";svg.append(t)});
-  host.append(svg);
+  const hwrap=$("div",{style:"position:relative"});
+  const htip=$("div",{cls:"tip"});
+  hwrap.append(svg,htip);
+  hwrap.onmousemove=e=>{
+    const r=hwrap.getBoundingClientRect();
+    const vx=(e.clientX-r.left)/r.width*W;
+    const val=x0+(vx-PL)/((W-PL-PR)||1)*(x1-x0);
+    const b=d.bins.find(bb=>val>=bb.from&&val<bb.to);
+    if(!b){htip.classList.remove("on");return}
+    htip.innerHTML="";
+    htip.append($("div",{cls:"d"},`${nf(b.from,2)}% to ${nf(b.to,2)}%`),
+      $("div",{cls:"r"},$("span",{},"days"),$("b",{},n0(b.n))),
+      $("div",{cls:"r"},$("span",{},"share"),
+        $("b",{},nf(b.n/d.n*100,1)+"%")),
+      $("div",{cls:"r"},$("span",{},b.from>=d.threshold?"above trigger":"below trigger"),
+        $("b",{style:`color:${cvar(b.from>=d.threshold?"serious":"o3")}`},
+          b.from>=d.threshold?"yes":"no")));
+    htip.classList.add("on");
+    htip.style.left=Math.min(r.width-160,e.clientX-r.left+12)+"px";
+    htip.style.top="6px";
+  };
+  hwrap.onmouseleave=()=>htip.classList.remove("on");
+  host.append(hwrap);
   host.append($("div",{cls:"mnote"},
     `${d.n} daily observations since 1997 \u00b7 ${d.pct_above_threshold}% of all days sit above his trigger`));
 }
@@ -686,8 +875,10 @@ document.getElementById("asof").textContent="DATA "+D.asof;
 (function(){
   const p=reg.posture||"UNKNOWN", sb=document.getElementById("statusbar");
   const cells=[
-    ["posture",String(p).replace("_"," "),sc(p)],
-    ["score",(reg.risk_score??"--")+"/100",null],
+    ["video",String(p).replace("_"," "),sc(p)],
+    ["evidence",String((reg.evidence||{}).posture||"--").replace("_"," "),
+      sc((reg.evidence||{}).posture)],
+    ["score",(reg.risk_score??"--")+" / "+((reg.evidence||{}).risk_score??"--"),null],
     ["size",Math.round((reg.size_multiplier??1)*100)+"%",null],
     ["dispersion",reg.dispersion||"--",sc(reg.dispersion)],
     ["ccc",nf(L.ccc_oas,2)+"%",null],
@@ -698,6 +889,44 @@ document.getElementById("asof").textContent="DATA "+D.asof;
   cells.forEach(([k,v,col])=>sb.append($("div",{cls:"cell"},
     $("k",{},k),$("v",col?{style:`color:${col}`}:{},v))));
 })();
+
+function dualScore(){
+  const ev=reg.evidence||{};
+  const c=$("div",{cls:"card"});
+  c.append($("h3",{},"Two models, run side by side",
+    $("em",{},"neither has an out-of-sample record yet")));
+  const g=$("div",{cls:"grid g2",style:"margin:0"});
+  [["Video model",reg,"His three gates plus credit, vol and curve triggers, "
+     +"exactly as stated in the source"],
+   ["Evidence model",ev,ev.basis||""]].forEach(([nm,m,sub])=>{
+    const p=m.posture||"UNKNOWN";
+    const cc=$("div",{cls:"card",style:`border-left:3px solid ${sc(p)}`});
+    cc.append($("h3",{},nm));
+    cc.append($("div",{cls:"kpi",style:`color:${sc(p)}`},
+      String(p).replace("_"," ")));
+    cc.append($("div",{cls:"sub"},
+      `${m.risk_score??"\u2014"}/100 \u00b7 size `
+      +`${Math.round((m.size_multiplier??1)*100)}% of normal`));
+    cc.append($("div",{cls:"mnote",style:"margin-top:6px"},sub));
+    g.append(cc)});
+  c.append(g);
+  const dv=reg.divergence;
+  c.append($("div",{cls:"band",style:
+    `margin:9px 0 0;border-left-color:${reg.agree?cvar("good"):cvar("warning")}`},
+    $("span",{cls:"pill",style:
+      `color:${reg.agree?cvar("good"):cvar("warning")};`
+      +`background:${reg.agree?cvar("good"):cvar("warning")}1f`},
+      reg.agree?"AGREE":"DISAGREE "+(dv>0?"+":"")+nf(dv,0)),
+    $("span",{cls:"txt"},reg.agree
+      ? "Both models land on the same posture today."
+      : "The evidence model is "+(dv>0?"more":"less")+" defensive by "
+        +nf(Math.abs(dv),0)+" points. Logged daily in scoreboard.csv so "
+        +"which one reads the tape better becomes checkable with time.")));
+  if((ev.drivers||[]).length)
+    c.append($("ul",{cls:"k"},ev.drivers.map(t=>$("li",{},t))));
+  if(ev.caveat)c.append($("div",{cls:"mnote",style:"margin-top:6px"},ev.caveat));
+  return c;
+}
 
 function regimeBand(){
   const p=reg.posture||"UNKNOWN";
@@ -756,83 +985,170 @@ function dispCard(){
   c.append($("div",{cls:"mnote",style:"margin-top:7px"},d.note||""));
   return c}
 
-/* ---------- Nifty overlay, selectable comparison and window ---------- */
+/* ---------- correlation heatmap, hoverable ---------- */
+function heatmap(host,labels,M,opt={}){
+  if(!M){host.append($("div",{cls:"sub"},"not computable"));return}
+  const n=labels.length, cell=Math.max(18,Math.min(48,Math.floor(900/n)));
+  const LW=74, TH=58;
+  const wrap=$("div",{cls:"hmwrap"});
+  const tip=$("div",{cls:"tip"});
+  const tbl=$("div",{cls:"hm",style:
+    `grid-template-columns:${LW}px repeat(${n},${cell}px)`});
+  /* diverging: one warm pole, one cool pole, neutral grey midpoint at zero */
+  const col=v=>{
+    if(v==null)return "var(--surface2)";
+    const t=Math.max(-1,Math.min(1,v));
+    const a=Math.abs(t);
+    const base=t>0?"51,140,237":"231,102,36";
+    return `rgba(${base},${(0.10+0.80*a).toFixed(3)})`};
+  tbl.append($("div",{}));
+  labels.forEach(l=>tbl.append($("div",{cls:"hmh"},$("span",{},l))));
+  labels.forEach((rl,i)=>{
+    tbl.append($("div",{cls:"hmr"},rl));
+    labels.forEach((cl,j)=>{
+      const v=M[i][j];
+      const d=$("div",{cls:"hmc"+(i===j?" diag":""),
+        style:`background:${i===j?"var(--line2)":col(v)}`});
+      d.dataset.t=`${rl} \u2194 ${cl}`;
+      d.dataset.v=(v==null?"\u2014":nf(v,2));
+      d.onmouseenter=e=>{tip.innerHTML="";
+        tip.append($("div",{cls:"d"},d.dataset.t),
+          $("div",{cls:"r"},$("span",{},"correlation"),$("b",{},d.dataset.v)));
+        tip.classList.add("on")};
+      d.onmousemove=e=>{const r=wrap.getBoundingClientRect();
+        tip.style.left=Math.min(r.width-150,e.clientX-r.left+12)+"px";
+        tip.style.top=(e.clientY-r.top+12)+"px"};
+      d.onmouseleave=()=>tip.classList.remove("on");
+      tbl.append(d)})});
+  wrap.append(tbl,tip); host.append(wrap);
+  const sc=$("div",{cls:"hmscale"});
+  [-1,-.5,0,.5,1].forEach(v=>sc.append(
+    $("span",{},$("i",{style:`background:${col(v)}`}),nf(v,1))));
+  host.append(sc);
+  if(opt.note)host.append($("div",{cls:"mnote"},opt.note));
+}
+
+/* ---------- multi-select overlay ---------- */
 function overlayTab(){
   const O=D.overlay||{series:{},corr:[],meta:[]};
   const f=document.createDocumentFragment();
-  let pick=(O.meta[0]||{}).key, win=10;
+  let sel=["nifty_close"], win=10, mode="stack";
+  const label=k=>(O.meta.find(m=>m.key===k)||{}).label||"Nifty 50";
 
   const ctrl=$("div",{cls:"ctrl"});
   const rowA=$("div",{cls:"ctrlrow"});
-  rowA.append($("span",{cls:"ctl"},"compare nifty with"));
+  rowA.append($("span",{cls:"ctl"},"instruments"));
+  const all=[{key:"nifty_close",label:"Nifty 50"}].concat(O.meta);
   const btns={};
-  O.meta.forEach(m=>{const b=$("button",{cls:"chip"},m.label);
-    b.onclick=()=>{pick=m.key;sync();draw()};btns[m.key]=b;rowA.append(b)});
+  all.forEach(m=>{const b=$("button",{cls:"chip"},m.label);
+    b.onclick=()=>{
+      const i=sel.indexOf(m.key);
+      if(i>=0){ if(sel.length>1){sel.splice(i,1);releaseSlot(m.key);} }
+      else sel.push(m.key);
+      sync();draw()};
+    btns[m.key]=b;rowA.append(b)});
+
   const rowB=$("div",{cls:"ctrlrow"});
-  rowB.append($("span",{cls:"ctl"},"window"));
+  rowB.append($("span",{cls:"ctl"},"scale"));
+  const modes=[["stack","Stacked panels"],["z","Z-score"],
+               ["pct","Percentile"],["idx","Index 100"]];
+  const mb={};
+  modes.forEach(([k,lab])=>{const b=$("button",{cls:"chip"},lab);
+    b.onclick=()=>{mode=k;sync();draw()};mb[k]=b;rowB.append(b)});
+
+  const rowC=$("div",{cls:"ctrlrow"});
+  rowC.append($("span",{cls:"ctl"},"window"));
   const wb={};
   [[3,"3Y"],[5,"5Y"],[10,"10Y"],[99,"MAX"]].forEach(([y,lab])=>{
     const b=$("button",{cls:"chip"},lab);
-    b.onclick=()=>{win=y;sync();draw()};wb[y]=b;rowB.append(b)});
-  ctrl.append(rowA,rowB); f.append(ctrl);
+    b.onclick=()=>{win=y;sync();draw()};wb[y]=b;rowC.append(b)});
+  ctrl.append(rowA,rowB,rowC); f.append(ctrl);
+
+  const warn=$("div",{cls:"warn",style:"display:none"}); f.append(warn);
+  const host=$("div",{}); f.append(host);
 
   function sync(){
     Object.entries(btns).forEach(([k,b])=>
-      b.setAttribute("aria-pressed",k===pick?"true":"false"));
+      b.setAttribute("aria-pressed",sel.includes(k)?"true":"false"));
+    Object.entries(mb).forEach(([k,b])=>
+      b.setAttribute("aria-pressed",k===mode?"true":"false"));
     Object.entries(wb).forEach(([k,b])=>
       b.setAttribute("aria-pressed",(+k)===win?"true":"false"));
   }
+  const cut=()=>{const n=O.series["nifty_close"]||[];
+    return win>=99||!n.length?0:n.at(-1)[0]-win*365};
 
-  const head=$("div",{cls:"card"}); f.append(head);
-  const chartCard=$("div",{cls:"card"}); f.append(chartCard);
-  const corrCard=$("div",{cls:"card"}); f.append(corrCard);
-
-  function rebase(arr,from){
-    const a=arr.filter(p=>p[0]>=from); if(!a.length)return [];
-    const b=a[0][1]; if(!b)return [];
-    return a.map(p=>[p[0],p[1]/b*100]);
+  function slice(k){return (O.series[k]||[]).filter(p=>p[0]>=cut())}
+  function norm(arr,how){
+    if(!arr.length)return arr;
+    if(how==="idx"){const b=arr[0][1];
+      return Math.abs(b)<1e-6?[]:arr.map(p=>[p[0],p[1]/b*100])}
+    if(how==="z"){const v=arr.map(p=>p[1]),m=v.reduce((a,b)=>a+b,0)/v.length;
+      const sd=Math.sqrt(v.reduce((a,b)=>a+(b-m)**2,0)/v.length)||1;
+      return arr.map(p=>[p[0],(p[1]-m)/sd])}
+    if(how==="pct"){const v=arr.map(p=>p[1]).slice().sort((a,b)=>a-b);
+      const rank=x=>{let lo=0,hi=v.length;while(lo<hi){const mid=(lo+hi)>>1;
+        if(v[mid]<x)lo=mid+1;else hi=mid}return lo/v.length*100};
+      return arr.map(p=>[p[0],rank(p[1])])}
+    return arr;
   }
 
   function draw(){
-    const meta=O.meta.find(m=>m.key===pick)||{};
-    const nif=O.series["nifty_close"]||[], oth=O.series[pick]||[];
-    const last=nif.length?nif.at(-1)[0]:0;
-    const from=win>=99?0:last-win*365;
-    const a=rebase(nif,from), b=rebase(oth,from);
+    host.innerHTML="";
+    // superimposed modes are capped at 3: past that no categorical palette
+    // passes all-pairs colour separation, so the chart would lie.
+    let show=sel, trimmed=false;
+    if(mode!=="stack"&&sel.length>SLOT_MAX){show=sel.slice(0,SLOT_MAX);trimmed=true}
+    Object.keys(slotOf).forEach(k=>{if(!show.includes(k))releaseSlot(k)});
 
-    head.innerHTML="";
-    head.append($("h3",{},"Nifty 50 vs "+(meta.label||""),
-      $("em",{},"both rebased to 100 at window start \u00b7 one axis, never two")));
-    const perf=(arr)=>arr.length?arr.at(-1)[1]-100:null;
-    const row=$("div",{cls:"grid g4",style:"margin:0"});
-    const cr=(O.corr.find(c=>c.key===pick)||{});
-    row.append(
-      kpi("Nifty, window",nf(perf(a),1),"% change","%"),
-      kpi(meta.label||"Series",nf(perf(b),1),"% change","%"),
-      kpi("Correlation 3y",nf(cr["3y"],2),"weekly changes"),
-      kpi("Correlation max",nf(cr["max"],2),cr.n_weeks+" weeks"));
-    head.append(row);
+    warn.style.display="none"; warn.innerHTML="";
+    if(trimmed){warn.style.display="";
+      warn.append($("b",{},"Showing the first "+SLOT_MAX+". "),
+        "Superimposed lines are capped at "+SLOT_MAX+
+        " because no categorical palette separates more than three under "+
+        "colour-vision simulation. Switch to Stacked panels for all "+
+        sel.length+".")}
+    if(mode==="idx"){
+      const bad=show.filter(k=>{const a=slice(k);return a.length&&Math.abs(a[0][1])<1e-6});
+      const cross=show.filter(k=>{const a=slice(k);
+        return a.some(p=>p[1]<0)&&a.some(p=>p[1]>0)});
+      if(bad.length||cross.length){warn.style.display="";
+        warn.append($("b",{},"Index to 100 is unsafe here. "),
+          "It divides by the first value, so "+
+          [...new Set([...bad,...cross])].map(label).join(", ")+
+          " explodes or inverts: the series crosses zero or starts near it. "+
+          "Z-score or Percentile handle that correctly.")}
+    }
 
-    chartCard.innerHTML="";
-    chartCard.append($("h3",{},"Indexed comparison",
-      $("em",{},"100 = "+(a.length?dstr(a[0][0]):"\u2014"))));
-    const h=$("div",{cls:"chart"}); chartCard.append(h);
-    chart(h,[{name:"Nifty 50",data:a,color:"s1"},
-             {name:meta.label||"",data:b,color:meta.color||"s2"}],
-          {h:260,pr:96,recessions:D.recessions,
-           rules:[{y:100,label:"base 100",color:"tx3"}]});
+    if(mode==="stack"){
+      sel.forEach(k=>{
+        const a=slice(k);
+        const c=$("div",{cls:"card"});
+        c.append($("h3",{},label(k),$("em",{},"own scale \u00b7 no distortion")));
+        const h=$("div",{cls:"chart"}); c.append(h);
+        chart(h,[{name:label(k),data:a,color:k==="nifty_close"?"s1":"s3"}],
+          {h:sel.length>4?120:150,recessions:D.recessions,
+           fmt:v=>Math.abs(v)>=1000?n0(v):nf(v,2)});
+        host.append(c)});
+      host.append($("div",{cls:"mnote",style:"margin-top:6px"},
+        "Stacked panels share the x-axis and keep each series on its own "+
+        "scale. This is the only mode that distorts nothing, which is why "+
+        "it is the default."));
+      return;
+    }
 
-    corrCard.innerHTML="";
-    corrCard.append($("h3",{},"Correlation with Nifty, by horizon",
-      $("em",{},"weekly changes, not levels")));
-    const hb=$("div",{});
-    hbars(hb,O.corr.map(c=>({label:c.label,v:c["10y"]??c["max"]??0,
-      color:c.key===pick?(c.color||"s1"):"o4"})),
-      {max:1,fmt:v=>nf(v,2),
-       note:"Correlating two trending LEVELS manufactures a high number from "
-         +"drift alone, so these are computed on weekly changes. "
-         +"10-year window, falling back to max where shorter."});
-    corrCard.append(hb);
+    const specs=show.map(k=>({name:label(k),data:norm(slice(k),mode),
+      color:claimSlot(k)||"tx2"})).filter(sp=>sp.data.length);
+    const c=$("div",{cls:"card"});
+    const modeName={z:"Z-score, mean 0 sd 1",pct:"Percentile rank 0-100",
+                    idx:"Indexed to 100 at window start"}[mode];
+    c.append($("h3",{},show.map(label).join("  vs  "),$("em",{},modeName)));
+    const h=$("div",{cls:"chart"}); c.append(h);
+    const rules=mode==="z"?[{y:0,label:"mean",color:"tx3"}]
+      :mode==="pct"?[{y:50,label:"median",color:"tx3"}]
+      :[{y:100,label:"base 100",color:"tx3"}];
+    chart(h,specs,{h:300,pr:104,recessions:D.recessions,rules:rules});
+    host.append(c);
   }
   sync(); draw();
   return f;
@@ -850,6 +1166,7 @@ const TABS={
     kpi("Broad HY",nf(L.hy_oas,2),"re-risk below 3.50","%"),
     kpi("MOVE",nf(L.move,1),"danger above 120",""),
     kpi("10Y − 3M",nf(L.curve_10y_3m,2),nf(L.curve_21d_chg_bp,0)+"bp over 21d","%")));
+  f.append($("div",{cls:"grid"},dualScore()));
   f.append($("div",{cls:"grid g2"},meters(),dispCard()));
   if((D.dispersion||{}).percentiles_trustworthy===false)
     f.append($("div",{cls:"warn"},$("b",{},"Percentiles are suppressed. "),
@@ -916,7 +1233,7 @@ const TABS={
     {label:"BB",         v:L.bb_oas_pctile, color:"o3"},
     {label:"IG",         v:L.ig_oas_pctile, color:"o4"}]
     .filter(r=>r.v!=null&&!isNaN(r.v)),
-    {max:100,fmt:v=>nf(v,0)+"th",
+    {max:100,fmt:ord,vlabel:"percentile",
      note:"A rung counts as confirming above its 70th percentile. CCC alone "
        +"up here is one sector repricing; CCC with BB and IG following is a "
        +"default cycle. Single-B is omitted: FRED still truncates it to 3 "
@@ -1030,6 +1347,125 @@ const TABS={
   return f},
 
 "Overlay":overlayTab,
+
+"Correlations":()=>{
+  const A=D.analytics||{};
+  const f=document.createDocumentFragment();
+  let usePartial=false, condKey=Object.keys(A.conditional||{})[0];
+
+  f.append($("div",{cls:"warn"},$("b",{},"Read this first. "),
+    "Everything here is computed on WEEKLY CHANGES over "+(A.n_weeks||0)+
+    " complete weeks. Correlating two trending LEVELS manufactures a large "+
+    "number out of drift alone, and the curve crosses zero so a percentage "+
+    "change there is undefined. Correlation is not causation and none of "+
+    "these are stable through time: the rolling panel below shows how much "+
+    "they move."));
+
+  // matrix with a raw / partial toggle
+  const mc=$("div",{cls:"card"});
+  const ctl=$("div",{cls:"ctrlrow",style:"margin-bottom:9px"});
+  ctl.append($("span",{cls:"ctl"},"matrix"));
+  const b1=$("button",{cls:"chip"},"Raw"), b2=$("button",{cls:"chip"},"Partial");
+  const body=$("div",{});
+  function drawM(){
+    b1.setAttribute("aria-pressed",usePartial?"false":"true");
+    b2.setAttribute("aria-pressed",usePartial?"true":"false");
+    body.innerHTML="";
+    heatmap(body, usePartial?A.partial_labels:A.labels,
+            usePartial?A.partial:A.raw,
+      {note: usePartial
+        ? "PARTIAL: each pair with every other asset held constant. A pair "
+          +"that is strong raw and near zero here was never a direct link; a "
+          +"third asset explained both. This is where most credit-to-Nifty "
+          +"correlation disappears."
+        : "RAW: simple pairwise correlation. Two assets can look linked here "
+          +"purely because a third drives both. Switch to Partial to find out."});
+  }
+  b1.onclick=()=>{usePartial=false;drawM()};
+  b2.onclick=()=>{usePartial=true;drawM()};
+  ctl.append(b1,b2);
+  mc.append($("h3",{},"Correlation matrix",$("em",{},"hover any cell")),ctl,body);
+  f.append($("div",{cls:"grid"},mc)); drawM();
+
+  // factor structure
+  if((A.factors||[]).length){
+    const fc=$("div",{cls:"card"});
+    fc.append($("h3",{},"Factor structure",
+      $("em",{},"how many independent bets actually exist")));
+    A.factors.forEach(pc=>{
+      const row=$("div",{style:"margin-bottom:11px"});
+      row.append($("div",{cls:"sub",style:"margin:0 0 5px"},
+        `${pc.pc} \u00b7 ${pc.var}% of variance \u00b7 ${pc.cum}% cumulative`));
+      const hb=$("div",{});
+      hbars(hb,pc.loadings.map(l=>({label:l.label,v:l.v,
+        color:l.v>=0?"s1":"s2"})),{max:1,fmt:v=>nf(v,2)});
+      row.append(hb); fc.append(row)});
+    const top3=A.factors.slice(0,3).reduce((a,p)=>a+p.var,0);
+    fc.append($("div",{cls:"mnote"},
+      `${nf(top3,0)}% of all weekly variance sits in 3 factors. PC1 loads on `
+      +`the whole credit and volatility complex at once, which is why `
+      +`tracking CCC, B, BB, IG and HY separately is close to tracking one `
+      +`number five times.`));
+    f.append($("div",{cls:"grid"},fc));
+  }
+
+  // conditional correlation
+  const cc=$("div",{cls:"card"});
+  const cctl=$("div",{cls:"ctrlrow",style:"margin-bottom:9px"});
+  cctl.append($("span",{cls:"ctl"},"condition on"));
+  const cbody=$("div",{}), cbtn={};
+  function drawC(){
+    Object.entries(cbtn).forEach(([k,b])=>
+      b.setAttribute("aria-pressed",k===condKey?"true":"false"));
+    cbody.innerHTML="";
+    const rows=(A.conditional||{})[condKey]||[];
+    const t=$("table",{},$("thead",{},$("tr",{},
+      $("th",{},"vs Nifty"),$("th",{cls:"n"},condKey+" up"),
+      $("th",{cls:"n"},condKey+" down"),$("th",{cls:"n"},"gap"))));
+    const tb=$("tbody");
+    rows.forEach(r=>tb.append($("tr",{},
+      $("td",{},r.label),$("td",{cls:"n"},nf(r.up,2)),
+      $("td",{cls:"n"},nf(r.down,2)),
+      $("td",{cls:"n",style:Math.abs(r.gap)>=0.15?"color:var(--warning);font-weight:700":""},
+        nf(r.gap,2)))));
+    t.append(tb); cbody.append(t);
+    cbody.append($("div",{cls:"mnote"},
+      "A large gap means the pair only holds in one regime. Weeks are split "
+      +"by the sign of "+condKey+"'s own weekly change."));
+  }
+  Object.keys(A.conditional||{}).forEach(k=>{
+    const b=$("button",{cls:"chip"},k); b.onclick=()=>{condKey=k;drawC()};
+    cbtn[k]=b; cctl.append(b)});
+  cc.append($("h3",{},"Conditional correlation",
+    $("em",{},"does the pair survive a regime split?")),cctl,cbody);
+  f.append($("div",{cls:"grid"},cc)); drawC();
+
+  // rolling stability
+  const rk=Object.keys(A.rolling||{});
+  if(rk.length){
+    const rc=$("div",{cls:"card"});
+    let pick=rk.includes("INR")?"INR":rk[0];
+    const rctl=$("div",{cls:"ctrlrow",style:"margin-bottom:9px"});
+    rctl.append($("span",{cls:"ctl"},"rolling vs nifty"));
+    const rb={}, rbody=$("div",{});
+    function drawR(){
+      Object.entries(rb).forEach(([k,b])=>
+        b.setAttribute("aria-pressed",k===pick?"true":"false"));
+      rbody.innerHTML="";
+      const h=$("div",{cls:"chart"}); rbody.append(h);
+      chart(h,[{name:pick+" vs Nifty",data:A.rolling[pick],color:"s1"}],
+        {h:175,rules:[{y:0,label:"zero",color:"tx3"}],recessions:D.recessions});
+      rbody.append($("div",{cls:"mnote"},
+        "104-week rolling correlation of weekly changes. A line that crosses "
+        +"zero is a relationship that reversed, not a constant to rely on."));
+    }
+    rk.forEach(k=>{const b=$("button",{cls:"chip"},k);
+      b.onclick=()=>{pick=k;drawR()};rb[k]=b;rctl.append(b)});
+    rc.append($("h3",{},"Rolling correlation stability",
+      $("em",{},"104-week window")),rctl,rbody);
+    f.append($("div",{cls:"grid"},rc)); drawR();
+  }
+  return f},
 
 "Base rates":()=>{const f=document.createDocumentFragment();
   const br=D.base_rates||{};

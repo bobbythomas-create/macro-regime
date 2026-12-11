@@ -29,6 +29,7 @@ MAP = {
     "FRED_BAMLC0A0CM":      "ig_oas",
     "FRED_BAMLH0A0HYM2":    "hy_oas",
     "FRED_BAMLH0A1HYBB":    "bb_oas",
+    "FRED_BAMLH0A2HYB":     "b_oas",
     "FRED_BAMLH0A3HYC_":    "ccc_oas",  # the real OAS, supplied later
     "FRED_BAMLH0A3HYCEY":   "ccc_ey",   # effective YIELD, kept as a cross-check
 }

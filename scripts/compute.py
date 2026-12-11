@@ -132,9 +132,14 @@ def main():
     panel = panel[panel["date"].isin(grid)].reset_index(drop=True)
 
     # Daily market series: ffill at most 5 sessions, so a stale feed shows up
+    # VIX, INR, DXY, the real yield and net liquidity were missing from this
+    # list, so the two inputs the evidence model leans on hardest were blank
+    # on the most recent row whenever FRED lagged by a day.
     for c in ("ccc_oas", "hy_oas", "bb_oas", "b_oas", "ig_oas", "bbb_oas",
               "move", "move_proxy_raw", "gold", "silver", "copper",
-              "dxy_futures", "nifty_close", "curve_10y_3m", "ust_10y"):
+              "dxy_futures", "dxy_tv", "nifty_close", "curve_10y_3m",
+              "ust_10y", "ust_2y", "ust_10y_real", "vix", "inr_per_usd",
+              "em_corp_oas", "wti", "brent", "gold_silver_ratio"):
         if c in panel.columns:
             panel[c] = panel[c].ffill(limit=5)
 
@@ -148,6 +153,12 @@ def main():
             - panel["rrp"].ffill(limit=5)
         )
         panel["net_liquidity_13w_chg_bn"] = panel["net_liquidity_bn"].diff(65)
+
+    # Gold / silver ratio was only ever computed inside the Stooq fetch, which
+    # always fails from the runner, so the column never existed and its tile
+    # rendered empty. Derive it here from whatever source supplied the metals.
+    if {"gold", "silver"} <= set(panel.columns):
+        panel["gold_silver_ratio"] = panel["gold"] / panel["silver"].replace(0, np.nan)
 
     # Credit dispersion. This is what separates one sector repricing its own
     # leverage from an economy-wide default cycle.
@@ -191,6 +202,18 @@ def main():
         if c in panel.columns:
             r = panel[c].rolling(756, min_periods=250)
             panel[f"{c}_z"] = (panel[c] - r.mean()) / r.std()
+
+    # ROLLING percentiles, 5-year window. Expanding percentiles on a trending
+    # series sort the sample by ERA, not by regime: "low gold" means 1998, not
+    # a risk state. Anything the evidence model scores must use these.
+    ROLL = 1260          # ~5 years of business days
+    for c in ("ccc_oas", "hy_oas", "bb_oas", "b_oas", "ig_oas", "move", "vix",
+              "ust_10y", "ust_10y_real", "curve_10y_3m", "dxy_tv",
+              "inr_per_usd", "gold", "silver", "copper",
+              "net_liquidity_bn", "disp_ccc_bb"):
+        if c in panel.columns and panel[c].notna().sum() > ROLL // 2:
+            panel[f"{c}_rpct"] = (panel[c].rolling(ROLL, min_periods=252)
+                                  .rank(pct=True) * 100)
 
     # A percentile is only meaningful against enough history. Trust was a
     # single global flag keyed on CCC, so single-B, which nobody exported and

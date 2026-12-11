@@ -492,6 +492,93 @@ def backtest_ccc(df, months=12, cooldown_days=120):
     }
 
 
+# --------------------------------------------------- the evidence-based model
+# Built from what actually survived testing on this data, not from the video:
+#
+#   partial correlation vs Nifty weekly changes, controlling for all others
+#     INR    -0.29  survives
+#     VIX    -0.12  weak
+#     UST10Y -0.10  weak
+#     CCC    -0.03  vanishes   <- the model's headline signal adds nothing
+#     BB/IG/MOVE/DXY/Copper    vanish
+#
+#   P(Nifty drawdown >15% in 12m), base rate 28.3%
+#     UST10Y top quintile  65%   (+37pp)
+#     CCC    top quintile  40%   (+13pp)
+#     curve  top quintile  29%   (+1pp)  <- his headline gate carries nothing
+#
+# So: the rupee and equity vol price the risk; CCC is kept for DRAWDOWN
+# variance only, not as a return signal; the curve is dropped entirely.
+# Every input is a 5-YEAR ROLLING percentile, never a raw level: level bands
+# on trending series sort the sample by era, not by regime.
+EVIDENCE_WEIGHTS = [
+    ("inr_per_usd_rpct", "INR", 30, "partial -0.29 vs Nifty, the only survivor"),
+    ("ust_10y_rpct", "US 10Y", 25, "top quintile lifts drawdown odds to 65% vs 28% base"),
+    ("vix_rpct", "VIX", 20, "partial -0.12"),
+    ("ccc_oas_rpct", "CCC OAS", 15, "drawdown variance only: 40% vs 28% base"),
+    ("net_liquidity_bn_rpct", "Net liquidity", 10, "inverted: low liquidity raises drawdown odds"),
+]
+
+
+def evidence_regime(df):
+    """Score on what the data supports. Same 0-100 scale as his model."""
+    r = df.iloc[-1]
+    risk, drivers, missing = 0.0, [], []
+    for col, label, weight, why in EVIDENCE_WEIGHTS:
+        v = r.get(col)
+        if v is None or pd.isna(v):
+            missing.append(label)
+            continue
+        p = float(v)
+        # Net liquidity runs the other way: a LOW percentile is the risk.
+        pct = (100 - p) if col.startswith("net_liquidity") else p
+        contrib = weight * (pct / 100.0)
+        risk += contrib
+        drivers.append(f"{label} at the {p:.0f}th percentile of its 5-year "
+                       f"range, contributing {contrib:.0f} of {weight} ({why})")
+    if missing:
+        drivers.append(f"Missing inputs, weight not scored: {', '.join(missing)}")
+    risk = max(0.0, min(100.0, risk))
+    if risk >= 70:
+        posture, mult = "DEFENSIVE", 0.40
+    elif risk >= 45:
+        posture, mult = "CAUTIOUS", 0.60
+    elif risk >= 25:
+        posture, mult = "NEUTRAL", 0.85
+    else:
+        posture, mult = "RISK_ON", 1.00
+    return {
+        "posture": posture, "risk_score": round(risk, 1),
+        "size_multiplier": mult, "drivers": drivers,
+        "basis": "5-year rolling percentiles of INR, US 10Y, VIX, CCC, net liquidity",
+        "caveat": ("Built from this dataset, so it is fitted to it. It has no "
+                   "out-of-sample record. Treat the divergence from the video "
+                   "model as the thing worth watching, not either score alone."),
+    }
+
+
+def scoreboard(path, asof, his, ev, nifty):
+    """Append both scores daily so which model called better becomes checkable.
+
+    Neither has an out-of-sample record today. This is how one gets built.
+    """
+    row = {"date": asof, "nifty": nifty,
+           "video_posture": his["posture"], "video_score": his["risk_score"],
+           "video_size": his["size_multiplier"],
+           "evidence_posture": ev["posture"], "evidence_score": ev["risk_score"],
+           "evidence_size": ev["size_multiplier"],
+           "agree": his["posture"] == ev["posture"]}
+    if os.path.exists(path):
+        prev = pd.read_csv(path)
+        out = (pd.concat([prev, pd.DataFrame([row])])
+                 .drop_duplicates(subset=["date"], keep="last")
+                 .sort_values("date"))
+    else:
+        out = pd.DataFrame([row])
+    out.to_csv(path, index=False)
+    return len(out)
+
+
 def main():
     p = os.path.join(DATA, "macro_history.csv")
     if not os.path.exists(p):
@@ -504,6 +591,17 @@ def main():
     disp = dispersion(df)
     trigs = triggers(df, disp)
     reg = regime(gates, trigs, disp, df)
+
+    ev = evidence_regime(df)
+    reg["evidence"] = ev
+    reg["divergence"] = round(ev["risk_score"] - reg["risk_score"], 1)
+    reg["agree"] = ev["posture"] == reg["posture"]
+    nif = df["nifty_close"].dropna()
+    n_days = scoreboard(os.path.join(DATA, "scoreboard.csv"), reg["asof"],
+                        reg, ev, float(nif.iloc[-1]) if len(nif) else None)
+    print(f"[evidence] {ev['posture']} score={ev['risk_score']} "
+          f"size={ev['size_multiplier']}  divergence={reg['divergence']:+}")
+    print(f"[scoreboard] {n_days} day(s) logged")
 
     br = dict(BASE_RATES)
     bt = backtest_ccc(df)

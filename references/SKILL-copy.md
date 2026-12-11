@@ -93,6 +93,36 @@ Then `get_artifact` on the published URL for the live `version`, and
 | FRED posts `DFEDTARU` a day or two after an FOMC decision | gate A2 value and last-move date trail the news | Treat the announced decision as authoritative until the series catches up |
 | Gate A1 fire date is approximate | RRP quarter-end spikes push it later than the true mid-2024 drain | A1 is a dead variable; the date is cosmetic, do not over-read it |
 
+## Two models run side by side (option C)
+
+`regime.json` carries BOTH. Always report both and the divergence.
+
+| | Basis |
+|---|---|
+| `posture` / `risk_score` | the video model, his gates and triggers as stated |
+| `evidence.posture` / `evidence.risk_score` | what survived testing: INR, US 10Y, VIX, CCC (drawdown only), net liquidity, all as 5-YEAR ROLLING percentiles |
+| `divergence` | evidence minus video. The number worth watching |
+| `data/scoreboard.csv` | both logged daily, so which reads the tape better becomes checkable |
+
+Neither has an out-of-sample record. The evidence model is fitted to this
+dataset. Say so every time; never present it as the right answer.
+
+## What the testing actually found, state these plainly
+
+| Finding | Number |
+|---|---|
+| CCC crossings of his 9.7% trigger since 1997 | 8, of which **1** preceded a recession within 12m |
+| His 9.7% trigger vs CCC's 30-year median | 9.70 vs 9.47. It is the median, not an extreme |
+| CCC partial correlation with Nifty, controlling for all else | **-0.03** (raw -0.31). Redundant once INR and VIX are known |
+| Yield curve, his headline gate, drawdown lift | **+1pp** over a 28% base. Carries nothing |
+| US 10Y top quintile, drawdown lift | 28% to **65%**. The strongest single flag, and his model ignores it |
+| INR partial correlation with Nifty | **-0.29**, the only survivor |
+| Credit ladder internal correlation | HY/BB +0.99, HY/B +0.99, CCC/HY +0.90. One factor, not five |
+| Variance in 3 factors | 58% |
+
+Lead/lag tested at weekly, monthly and quarterly, lags -26 to +26: everything
+peaks at lag 0. **Nothing leads Nifty.** These are coincident gauges.
+
 ## Reading the output, and the traps
 
 **The model's three gates all fired by Dec 2024 and the market did not crash.**
@@ -104,6 +134,17 @@ means one sector repricing its own leverage, not a default cycle. Run his
 rules literally through 2026 and they force a defensive posture through a
 large rally. Say `IDIOSYNCRATIC` plainly when that is what the filter reads,
 and name what would change it: BB confirming first, then IG.
+
+**Level bands on trending series sort by ERA, not regime.** "Low gold" means
+1998. Anything scored must use the `_rpct` columns (5-year rolling
+percentile), never a raw level or an expanding percentile.
+
+**Superimposed charts cap at 3 series.** No categorical palette separates
+more than three under colour-vision simulation. Past three, use stacked
+panels, where each panel is single-series and colour carries no identity.
+
+**Index-to-100 is unsafe for any series that crosses zero**, the curve above
+all: it divides by the first value. Z-score or percentile instead.
 
 **Never emit a probability.** n = 2 for India, 3 to 4 for the US. Posture and
 size multiplier only.
