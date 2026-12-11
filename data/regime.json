@@ -7,7 +7,6 @@
   "dispersion": "IDIOSYNCRATIC",
   "drivers": [
     "CCC tripped at 13.69% vs 9.7%, weighted 0.35 (IDIOSYNCRATIC)",
-    "Percentile floor suspended: only 3.0y of credit history on FRED, so a percentile would overstate extremity",
     "Broad HY at 3.65%, above the 3.5% re-risk line but below danger",
     "Gate A3 re-arming at 0.54%, -14bp over 21 sessions and -41bp over 65",
     "Gate A2 reversed: the Fed is hiking, so his three-gate exit sequence is not complete. Noted, not scored.",

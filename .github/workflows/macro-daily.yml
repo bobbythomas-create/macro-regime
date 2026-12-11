@@ -1,12 +1,14 @@
 name: macro-daily
 
-# 08:00 IST = 02:30 UTC. Deliberately a MORNING job, unlike the breadth
+# 08:17 IST = 02:47 UTC. An odd minute on purpose: the 02:30 slot was
+# skipped outright on day one. GitHub free-tier cron drops the most
+# contended slots (top of hour, half hour) under load.. Deliberately a MORNING job, unlike the breadth
 # pipeline: FRED publishes on US close, so an IST morning run sees the
 # previous US session complete, before the Indian market opens.
 # GitHub's free scheduler drifts, so runs typically land 08:00 to 08:45 IST.
 on:
   schedule:
-    - cron: "30 2 * * 1-6"      # Mon-Sat UTC, covers Mon-Fri US sessions
+    - cron: "47 2 * * 1-6"      # Mon-Sat UTC, covers Mon-Fri US sessions
   workflow_dispatch:
 
 permissions:

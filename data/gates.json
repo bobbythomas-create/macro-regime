@@ -112,6 +112,62 @@
         }
       ],
       "caveat": "Transcript audio garbles these as 133%. The NotebookLM summary tables carry the corrected figures, used here."
+    },
+    "ccc_trigger_vs_recession_backtest": {
+      "n": 9,
+      "cases": [
+        {
+          "crossed": "1998-08-25",
+          "ccc_at_cross": 9.72,
+          "recession_within_12m": "no"
+        },
+        {
+          "crossed": "2008-01-08",
+          "ccc_at_cross": 9.7,
+          "recession_within_12m": "yes"
+        },
+        {
+          "crossed": "2011-08-08",
+          "ccc_at_cross": 9.91,
+          "recession_within_12m": "no"
+        },
+        {
+          "crossed": "2015-07-23",
+          "ccc_at_cross": 9.74,
+          "recession_within_12m": "no"
+        },
+        {
+          "crossed": "2018-12-18",
+          "ccc_at_cross": 9.87,
+          "recession_within_12m": "no"
+        },
+        {
+          "crossed": "2019-07-18",
+          "ccc_at_cross": 9.74,
+          "recession_within_12m": "yes"
+        },
+        {
+          "crossed": "2022-05-12",
+          "ccc_at_cross": 9.96,
+          "recession_within_12m": "no"
+        },
+        {
+          "crossed": "2024-08-02",
+          "ccc_at_cross": 10.1,
+          "recession_within_12m": "no"
+        },
+        {
+          "crossed": "2025-04-03",
+          "ccc_at_cross": 10.18,
+          "recession_within_12m": "no"
+        },
+        {
+          "crossed": "2026-03-13",
+          "ccc_at_cross": 9.78,
+          "recession_within_12m": "no"
+        }
+      ],
+      "caveat": "2 of 9 resolved crossings were followed by an NBER recession within 12 months. His 9.7% trigger sits almost exactly on the 30-year median of 9.09%, and CCC has been above it 42% of all days since 1997, so it fires far more often than a crash arrives. Of the two hits, 2019 was followed by the COVID recession, an exogenous shock no credit spread predicted, so arguably one clean credit-led call in 30 years. An episode is an entry into stress: a cross up after at least 120 clear days below. Episodes still open are listed but excluded from the count."
     }
   }
 }

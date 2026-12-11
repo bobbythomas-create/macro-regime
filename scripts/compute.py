@@ -91,6 +91,33 @@ def main():
         f = f.drop(columns=dupes) if dupes else f
         panel = panel.merge(f, on="date", how="left")
 
+    # Seed history from the TradingView exports. These fill only where the
+    # live feed has nothing: FRED's April 2026 truncation removed the whole
+    # ICE BofA family's pre-2023 history, and Stooq is rate-limited from the
+    # runner so metals and MOVE have no automated history at all.
+    seed_dir = os.path.join(DATA, "seed")
+    if os.path.isdir(seed_dir):
+        seeded = []
+        for fn in sorted(os.listdir(seed_dir)):
+            if not fn.endswith(".csv") or fn == "ccc_ey.csv":
+                continue
+            col = fn[:-4]
+            sd = pd.read_csv(os.path.join(seed_dir, fn), parse_dates=["date"])
+            if col not in sd.columns:
+                continue
+            sd = sd.rename(columns={col: "_seed"})
+            panel = panel.merge(sd[["date", "_seed"]], on="date", how="left")
+            if col in panel.columns:
+                before = int(panel[col].notna().sum())
+                panel[col] = panel[col].fillna(panel["_seed"])
+                seeded.append(f"{col}+{int(panel[col].notna().sum()) - before}")
+            else:
+                panel[col] = panel["_seed"]
+                seeded.append(f"{col}={int(panel[col].notna().sum())}")
+            panel = panel.drop(columns=["_seed"])
+        if seeded:
+            print(f"[seed] {' '.join(seeded)}")
+
     # Forward-fill slow series and stamp their true as-of date
     for cols in SLOW.values():
         for c in cols:

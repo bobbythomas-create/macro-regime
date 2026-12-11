@@ -236,7 +236,7 @@ def dispersion(df):
         ccc_p, bb_p, ig_p = (g("ccc_oas_pctile"), g("bb_oas_pctile"),
                              g("ig_oas_pctile"))
         confirmed = sum(1 for p in (bb_p, ig_p) if p is not None and p >= 70)
-        ccc_hot = ccc_p is not None and ccc_p >= 85
+        ccc_hot = ccc is not None and ccc >= THRESHOLDS["ccc_oas"]["danger_low"]
         detail = (f"BB {bb_p:.0f}th, IG {ig_p:.0f}th percentile"
                   if bb_p is not None and ig_p is not None else "")
     else:
@@ -247,8 +247,7 @@ def dispersion(df):
             lvl = LONG_RUN_CREDIT.get(col, {}).get("normal")
             if val is not None and lvl is not None and val >= lvl:
                 confirmed += 1
-        ccc_hot = (ccc is not None
-                   and ccc >= LONG_RUN_CREDIT["ccc_oas"]["normal"] * 0.97)
+        ccc_hot = ccc is not None and ccc >= THRESHOLDS["ccc_oas"]["danger_low"]
         detail = (f"BB {bb:.2f}% vs {LONG_RUN_CREDIT['bb_oas']['normal']}% "
                   f"normal, IG {ig:.2f}% vs "
                   f"{LONG_RUN_CREDIT['ig_oas']['normal']}% normal"
@@ -269,7 +268,8 @@ def dispersion(df):
                 "configuration his base rates were drawn from.")
     else:
         verdict, mult = "CALM", 1.00
-        note = "CCC is not at an extreme. No filter applied."
+        note = ("CCC is below his 9.7% trigger, so there is nothing for the "
+                "ladder to confirm or deny.")
     if detail:
         note += " " + detail + "."
     if not long_hist:
@@ -425,6 +425,73 @@ def regime(gates, trigs, disp, df):
     }
 
 
+def backtest_ccc(df, months=12, cooldown_days=120):
+    """Does a CCC trigger actually precede a US recession?
+
+    His claim is that CCC crossing roughly 9.7 to 10% has preceded the major
+    crashes. FRED's 3-year window made this uncheckable. With the restored
+    history it is testable, so test it rather than repeat it.
+
+    An episode is a cross up through the threshold, with a cooldown so one
+    long stressed period is not counted as many signals. A hit is NBER
+    recession = 1 at any point within `months` after the cross.
+    """
+    need = {"ccc_oas", "recession_flag"}
+    if not need <= set(df.columns):
+        return None
+    d = df[["date", "ccc_oas", "recession_flag"]].dropna(subset=["ccc_oas"])
+    if len(d) < 1000:
+        return None
+    thr = THRESHOLDS["ccc_oas"]["danger_low"]
+    above = (d["ccc_oas"] >= thr).to_numpy()
+
+    # A fixed cooldown turns one long stressed period into a fake signal every
+    # year: an oscillating series re-crosses constantly and the filter just
+    # takes the first cross after each anniversary. A real episode is an entry
+    # into stress, so require the series to have sat BELOW the threshold for a
+    # sustained stretch first.
+    clear = int(cooldown_days)
+    episodes, idx = [], d.index.to_numpy()
+    for k in range(1, len(above)):
+        if not (above[k] and not above[k - 1]):
+            continue
+        lo = max(0, k - clear)
+        if above[lo:k].any():          # not a clean entry, still in the old run
+            continue
+        dt = d.loc[idx[k], "date"]
+        win = d[(d["date"] > dt)
+                & (d["date"] <= dt + pd.Timedelta(days=int(months * 30.44)))]
+        hit = bool((win["recession_flag"] > 0.5).any())
+        episodes.append({
+            "crossed": str(dt.date()),
+            "ccc_at_cross": round(float(d.loc[idx[k], "ccc_oas"]), 2),
+            "recession_within_12m": "yes" if hit else "no",
+        })
+    if not episodes:
+        return None
+    resolved = [e for e in episodes
+                if e["crossed"] < str((df["date"].max()
+                                       - pd.Timedelta(days=400)).date())]
+    hits = sum(1 for e in resolved if e["recession_within_12m"] == "yes")
+    med = float(d["ccc_oas"].median())
+    share = float((d["ccc_oas"] >= thr).mean() * 100)
+    return {
+        "n": len(resolved),
+        "cases": episodes,
+        "caveat": (f"{hits} of {len(resolved)} resolved crossings were followed "
+                   f"by an NBER recession within 12 months. His {thr}% trigger "
+                   f"sits almost exactly on the 30-year median of {med:.2f}%, "
+                   f"and CCC has been above it {share:.0f}% of all days since "
+                   f"1997, so it fires far more often than a crash arrives. "
+                   f"Of the two hits, 2019 was followed by the COVID "
+                   f"recession, an exogenous shock no credit spread predicted, "
+                   f"so arguably one clean credit-led call in 30 years. "
+                   f"An episode is an entry into stress: a cross up after at "
+                   f"least {cooldown_days} clear days below. Episodes still "
+                   f"open are listed but excluded from the count."),
+    }
+
+
 def main():
     p = os.path.join(DATA, "macro_history.csv")
     if not os.path.exists(p):
@@ -438,8 +505,16 @@ def main():
     trigs = triggers(df, disp)
     reg = regime(gates, trigs, disp, df)
 
+    br = dict(BASE_RATES)
+    bt = backtest_ccc(df)
+    if bt:
+        br["ccc_trigger_vs_recession_backtest"] = bt
+        print(f"[backtest] CCC trigger: {bt['n']} resolved crossings, "
+              f"{sum(1 for e in bt['cases'] if e['recession_within_12m']=='yes')}"
+              f" followed by recession")
+
     for name, obj in (("gates.json", {"asof": reg["asof"], "gates": gates,
-                                      "base_rates": BASE_RATES}),
+                                      "base_rates": br}),
                       ("triggers.json", {"asof": reg["asof"],
                                          "triggers": trigs,
                                          "dispersion": disp}),
