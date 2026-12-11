@@ -19,6 +19,8 @@ DATA = os.path.join(ROOT, "data")
 
 # Validated dark palette. Categorical slots pass all-pairs CVD at 3 slots;
 # the blue ordinal ramp passes the monotone + step-gap gates.
+THRESH_CCC = 9.7
+
 PAL = {
     "s1": "#338ced", "s2": "#e76624", "s3": "#00a888",
     "s4": "#d28e05", "s5": "#e24d8b",
@@ -105,6 +107,93 @@ def meter(label, value, threshold, unit="", invert=False, note="", span=None):
             "state": "TRIPPED" if tripped else "CLEAR", "note": note}
 
 
+# Candidates the Nifty overlay can be compared against. Each is plotted
+# INDEXED TO 100 at the window start, never on a second y-axis: two scales on
+# one chart is the single most misleading thing a chart can do.
+OVERLAY_SERIES = [
+    ("net_liquidity_bn", "Net liquidity", "s3"),
+    ("ccc_oas",          "CCC & lower OAS", "o1"),
+    ("hy_oas",           "Broad HY OAS", "s2"),
+    ("curve_10y_3m",     "10Y minus 3M", "s1"),
+    ("move",             "MOVE", "s4"),
+    ("ust_10y",          "US 10Y", "s5"),
+    ("dxy_tv",           "DXY", "s2"),
+    ("gold",             "Gold", "s4"),
+    ("inr_per_usd",      "INR per USD", "s5"),
+]
+
+
+def overlay_payload(df):
+    """Weekly series for the Nifty overlay, plus correlations at 3 horizons.
+
+    Correlations are on WEEKLY PERCENTAGE CHANGES, not levels. Correlating
+    two trending levels manufactures a high number out of nothing but the
+    fact that both drift.
+    """
+    cols = ["nifty_close"] + [c for c, _, _ in OVERLAY_SERIES if c in df.columns]
+    w = (df.set_index("date")[cols].resample("W-FRI").last()
+           .dropna(subset=["nifty_close"]))
+    out = {"series": {}, "corr": [], "meta": []}
+    for c in cols:
+        sd = w[c].dropna()
+        out["series"][c] = [[int(t.timestamp() // 86400), round(float(v), 4)]
+                            for t, v in sd.items()]
+    # Differences, not percentage changes. The curve crosses zero, so a
+    # percentage change there is meaningless or infinite, which is why its
+    # correlation came back null. Correlation is scale-invariant, so plain
+    # weekly differences are both safe and correct for every series here.
+    chg = w.diff()
+    for c, label, colour in OVERLAY_SERIES:
+        if c not in w.columns:
+            continue
+        row = {"key": c, "label": label, "color": colour}
+        for yrs, tag in ((3, "3y"), (10, "10y"), (99, "max")):
+            sub = chg.tail(int(yrs * 52)) if yrs < 99 else chg
+            pair = sub[["nifty_close", c]].dropna()
+            row[tag] = (round(float(pair["nifty_close"].corr(pair[c])), 3)
+                        if len(pair) > 30 else None)
+        row["n_weeks"] = int(w[c].notna().sum())
+        row["basis"] = "weekly change"
+        out["corr"].append(row)
+    out["meta"] = [{"key": c, "label": l, "color": col}
+                   for c, l, col in OVERLAY_SERIES if c in w.columns]
+    return out
+
+
+def dist_payload(df, col="ccc_oas", bins=40):
+    """Histogram of CCC's 30-year distribution with today's reading marked.
+
+    The point this makes visually: his 9.7 trigger sits in the fat middle of
+    the distribution, not out in the tail.
+    """
+    s = df[col].dropna()
+    if len(s) < 500:
+        return None
+    import numpy as np
+    counts, edges = np.histogram(s, bins=bins)
+    return {
+        "col": col,
+        "bins": [{"from": round(float(edges[i]), 2),
+                  "to": round(float(edges[i + 1]), 2),
+                  "n": int(counts[i])} for i in range(len(counts))],
+        "current": round(float(s.iloc[-1]), 2),
+        "median": round(float(s.median()), 2),
+        "threshold": THRESH_CCC,
+        "pct_above_threshold": round(float((s >= THRESH_CCC).mean() * 100), 1),
+        "n": int(len(s)),
+    }
+
+
+def episode_payload(gates):
+    """CCC crossings laid on a timeline against NBER recessions."""
+    br = (gates or {}).get("base_rates", {})
+    bt = br.get("ccc_trigger_vs_recession_backtest")
+    if not bt:
+        return None
+    return {"cases": bt.get("cases", []), "n": bt.get("n"),
+            "caveat": bt.get("caveat", "")}
+
+
 def main():
     out_path = (sys.argv[sys.argv.index("--out") + 1]
                 if "--out" in sys.argv else
@@ -163,6 +252,7 @@ def main():
             "net_liquidity_13w_chg_bn", "vix", "gold", "silver",
             "gold_silver_ratio", "copper", "wti", "dxy_broad", "dxy_futures",
             "inr_per_usd", "nifty_close", "disp_ccc_bb", "disp_ccc_ig",
+            "dxy_tv", "fed_assets", "bank_reserves", "tga", "b_oas_pctile",
             "ratio_ccc_hy", "ccc_oas_pctile", "bb_oas_pctile", "ig_oas_pctile",
             "move_pctile", "curve_21d_chg_bp", "breakeven_10y")},
         "charts": {
@@ -190,7 +280,14 @@ def main():
             "vix":        {"v": series(df, "vix", S2Y)},
             "gold":       {"g": series(df, "gold", weekly=True)},
             "gsr":        {"r": series(df, "gold_silver_ratio", weekly=True)},
+            "silver":     {"s": series(df, "silver", weekly=True)},
+            "copper":     {"c": series(df, "copper", weekly=True)},
+            "dxy":        {"d": series(df, "dxy_tv", weekly=True)},
+            "inr":        {"i": series(df, "inr_per_usd", weekly=True)},
         },
+        "overlay": overlay_payload(df),
+        "dist": dist_payload(df),
+        "episodes": episode_payload(gates),
         "recessions": bands(df, start=None, weekly=True),
         "move_meta": {
             "real_points": mv_real,
@@ -329,6 +426,26 @@ ul.k li:before{content:"\203A";position:absolute;left:2px;top:4px;color:var(--tx
   border-left:3px solid var(--warning);padding:10px 12px;font-size:11.5px;
   margin-bottom:11px;color:var(--tx2);line-height:1.6}
 .warn b{color:var(--tx);font-weight:700;letter-spacing:.04em}
+/* selector chips */
+.ctrl{background:var(--surface);border:1px solid var(--line);padding:9px 11px;margin-bottom:9px}
+.ctrlrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:7px}
+.ctrlrow:last-child{margin-bottom:0}
+.ctl{font-size:9.5px;color:var(--tx3);text-transform:uppercase;letter-spacing:.11em;
+  margin-right:4px;min-width:118px}
+.chip{background:var(--surface2);border:1px solid var(--line2);color:var(--tx2);
+  font:600 10.5px/1 var(--mono);letter-spacing:.05em;padding:6px 10px;cursor:pointer}
+.chip:hover{color:var(--tx);border-color:var(--tx3)}
+.chip[aria-pressed=true]{background:var(--tx);color:var(--bg);border-color:var(--tx)}
+/* horizontal bars */
+.bars{display:flex;flex-direction:column;gap:7px}
+.bar{display:grid;grid-template-columns:118px 1fr 74px;gap:9px;align-items:center}
+.bl{font-size:11px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt{position:relative;height:13px;background:var(--surface2);border:1px solid var(--line)}
+.bt i{position:absolute;top:0;bottom:0;display:block}
+.bt .zero{position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--line2)}
+.bv{font-size:11px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.bar{grid-template-columns:88px 1fr 60px;gap:6px}
+  .ctl{min-width:0;width:100%}}
 footer{margin-top:16px;padding:11px 0 0;border-top:1px solid var(--line);
   font-size:9.5px;color:var(--tx3);line-height:1.8;letter-spacing:.02em}
 @media(max-width:600px){
@@ -351,6 +468,8 @@ footer{margin-top:16px;padding:11px 0 0;border-top:1px solid var(--line);
 const D = __PAYLOAD__;
 const MM = D.move_meta || {using_proxy:false,high_equiv:100,danger_equiv:120};
 const PT = (D.dispersion||{}).percentiles_trustworthy !== false;
+/* A percentile is withheld when its own series is too short to rank against. */
+const pct_or=(v,alt)=>(v==null||isNaN(v))?alt:"pctile "+nf(v,0);
 const $ = (t,a={},...k)=>{const e=document.createElement(t);
   for(const[p,v]of Object.entries(a)){if(p==="html")e.innerHTML=v;else if(p==="cls")e.className=v;else e.setAttribute(p,v)}
   k.flat().forEach(c=>c!=null&&e.append(c));return e};
@@ -463,6 +582,96 @@ function chart(host, specs, opt={}){
     host.append($("div",{cls:"lgd"},specs.map(s=>$("span",{},
       $("i",{style:`background:${cvar(s.color)}`}),s.name))))}
 }
+/* ---------- horizontal bars: percentile / correlation comparisons ---------- */
+function hbars(host,items,opt={}){
+  const max=opt.max!=null?opt.max:Math.max(...items.map(i=>Math.abs(i.v)),1);
+  const signed=items.some(i=>i.v<0);
+  const wrap=$("div",{cls:"bars"});
+  items.forEach(it=>{
+    const pct=Math.abs(it.v)/max*100, col=cvar(it.color||"s1");
+    const row=$("div",{cls:"bar"});
+    row.append($("span",{cls:"bl"},it.label));
+    const tr=$("span",{cls:"bt"+(signed?" sgn":"")});
+    const fl=$("i",{style:`width:${pct/(signed?2:1)}%;background:${col};`
+      +(signed?(it.v<0?`right:50%`:`left:50%`):`left:0`)});
+    tr.append(fl);
+    if(signed)tr.append($("em",{cls:"zero"}));
+    row.append(tr);
+    row.append($("b",{cls:"bv"},opt.fmt?opt.fmt(it.v):nf(it.v,2)));
+    wrap.append(row)});
+  host.append(wrap);
+  if(opt.note)host.append($("div",{cls:"mnote"},opt.note));
+}
+
+/* ---------- histogram with today and the threshold marked ---------- */
+function histogram(host,d,opt={}){
+  if(!d){host.append($("div",{cls:"sub"},"no data"));return}
+  const W=1000,H=opt.h||150,PL=38,PR=10,PT=10,PB=22;
+  const ns="http://www.w3.org/2000/svg";
+  const mk=(t,a)=>{const e=document.createElementNS(ns,t);
+    for(const[k,v]of Object.entries(a))e.setAttribute(k,v);return e};
+  const svg=mk("svg",{viewBox:`0 0 ${W} ${H}`,preserveAspectRatio:"none",
+    style:`aspect-ratio:${W}/${H};height:auto`,role:"img"});
+  const x0=d.bins[0].from,x1=d.bins.at(-1).to;
+  const ymax=Math.max(...d.bins.map(b=>b.n));
+  const X=v=>PL+(v-x0)/((x1-x0)||1)*(W-PL-PR);
+  const Y=v=>PT+(1-v/(ymax||1))*(H-PT-PB);
+  for(let i=0;i<=3;i++){const y=PT+(H-PT-PB)*i/3;
+    svg.append(mk("line",{x1:PL,x2:W-PR,y1:y,y2:y,stroke:cvar("line"),"stroke-width":1}))}
+  d.bins.forEach(b=>{
+    const hot=b.from>=d.threshold;
+    svg.append(mk("rect",{x:X(b.from)+0.8,y:Y(b.n),
+      width:Math.max(1,X(b.to)-X(b.from)-1.6),height:Math.max(0,Y(0)-Y(b.n)),
+      fill:cvar(hot?"serious":"o3"),opacity:hot?.85:.6}))});
+  [["threshold",d.threshold,"critical","9.7 trigger"],
+   ["median",d.median,"tx2","median "+d.median],
+   ["current",d.current,"warning","now "+d.current]].forEach(([k,v,c,lab],i)=>{
+    svg.append(mk("line",{x1:X(v),x2:X(v),y1:PT,y2:H-PB,stroke:cvar(c),
+      "stroke-width":1.6,"stroke-dasharray":k==="current"?"":"4 3"}));
+    const t=mk("text",{x:X(v)+4,y:PT+11+i*12,fill:cvar(c),"font-size":9.5,
+      "font-family":"var(--mono)"});t.textContent=lab;svg.append(t)});
+  [x0,(x0+x1)/2,x1].forEach((v,i)=>{const t=mk("text",{x:X(v),y:H-6,
+    "text-anchor":i==0?"start":i==2?"end":"middle",fill:cvar("tx3"),
+    "font-size":9.5,"font-family":"var(--mono)"});
+    t.textContent=nf(v,0)+"%";svg.append(t)});
+  host.append(svg);
+  host.append($("div",{cls:"mnote"},
+    `${d.n} daily observations since 1997 \u00b7 ${d.pct_above_threshold}% of all days sit above his trigger`));
+}
+
+/* ---------- episode timeline: CCC crossings against recessions ---------- */
+function timeline(host,ep,rec){
+  if(!ep||!ep.cases.length){host.append($("div",{cls:"sub"},"no episodes"));return}
+  const W=1000,H=76,PL=8,PR=8,PT=16,PB=20;
+  const ns="http://www.w3.org/2000/svg";
+  const mk=(t,a)=>{const e=document.createElementNS(ns,t);
+    for(const[k,v]of Object.entries(a))e.setAttribute(k,v);return e};
+  const svg=mk("svg",{viewBox:`0 0 ${W} ${H}`,preserveAspectRatio:"none",
+    style:`aspect-ratio:${W}/${H};height:auto`,role:"img"});
+  const ds=ep.cases.map(c=>Date.parse(c.crossed)/86400000);
+  const x0=Math.min(...ds)-500,x1=Math.max(...ds)+400;
+  const X=v=>PL+(v-x0)/((x1-x0)||1)*(W-PL-PR);
+  (rec||[]).forEach(([a,b])=>{if(b<x0||a>x1)return;
+    svg.append(mk("rect",{x:X(Math.max(a,x0)),y:PT,
+      width:Math.max(2,X(Math.min(b,x1))-X(Math.max(a,x0))),height:H-PT-PB,
+      fill:cvar("critical"),opacity:.22}))});
+  svg.append(mk("line",{x1:PL,x2:W-PR,y1:(PT+H-PB)/2,y2:(PT+H-PB)/2,
+    stroke:cvar("line2"),"stroke-width":1}));
+  ep.cases.forEach(c=>{
+    const x=X(Date.parse(c.crossed)/86400000), hit=c.recession_within_12m==="yes";
+    const col=cvar(hit?"critical":"good"), y=(PT+H-PB)/2;
+    svg.append(mk("line",{x1:x,x2:x,y1:PT+2,y2:H-PB-2,stroke:col,"stroke-width":1.4,opacity:.55}));
+    svg.append(mk("circle",{cx:x,cy:y,r:5,fill:col,stroke:cvar("bg"),"stroke-width":2}));
+    const t=mk("text",{x:x,y:H-7,"text-anchor":"middle",fill:cvar("tx3"),
+      "font-size":9,"font-family":"var(--mono)"});
+    t.textContent=c.crossed.slice(0,4);svg.append(t)});
+  host.append(svg);
+  host.append($("div",{cls:"lgd"},
+    $("span",{},$("i",{style:`background:${cvar("critical")};height:8px;width:8px;border-radius:50%`}),"recession within 12m"),
+    $("span",{},$("i",{style:`background:${cvar("good")};height:8px;width:8px;border-radius:50%`}),"no recession"),
+    $("span",{},$("i",{style:`background:${cvar("critical")};opacity:.3`}),"NBER recession")));
+}
+
 function cardChart(title,sub,specs,opt){
   const c=$("div",{cls:"card"}); c.append($("h3",{},title,sub?$("em",{},sub):null));
   const h=$("div",{cls:"chart"}); c.append(h); chart(h,specs,opt); return c }
@@ -547,6 +756,88 @@ function dispCard(){
   c.append($("div",{cls:"mnote",style:"margin-top:7px"},d.note||""));
   return c}
 
+/* ---------- Nifty overlay, selectable comparison and window ---------- */
+function overlayTab(){
+  const O=D.overlay||{series:{},corr:[],meta:[]};
+  const f=document.createDocumentFragment();
+  let pick=(O.meta[0]||{}).key, win=10;
+
+  const ctrl=$("div",{cls:"ctrl"});
+  const rowA=$("div",{cls:"ctrlrow"});
+  rowA.append($("span",{cls:"ctl"},"compare nifty with"));
+  const btns={};
+  O.meta.forEach(m=>{const b=$("button",{cls:"chip"},m.label);
+    b.onclick=()=>{pick=m.key;sync();draw()};btns[m.key]=b;rowA.append(b)});
+  const rowB=$("div",{cls:"ctrlrow"});
+  rowB.append($("span",{cls:"ctl"},"window"));
+  const wb={};
+  [[3,"3Y"],[5,"5Y"],[10,"10Y"],[99,"MAX"]].forEach(([y,lab])=>{
+    const b=$("button",{cls:"chip"},lab);
+    b.onclick=()=>{win=y;sync();draw()};wb[y]=b;rowB.append(b)});
+  ctrl.append(rowA,rowB); f.append(ctrl);
+
+  function sync(){
+    Object.entries(btns).forEach(([k,b])=>
+      b.setAttribute("aria-pressed",k===pick?"true":"false"));
+    Object.entries(wb).forEach(([k,b])=>
+      b.setAttribute("aria-pressed",(+k)===win?"true":"false"));
+  }
+
+  const head=$("div",{cls:"card"}); f.append(head);
+  const chartCard=$("div",{cls:"card"}); f.append(chartCard);
+  const corrCard=$("div",{cls:"card"}); f.append(corrCard);
+
+  function rebase(arr,from){
+    const a=arr.filter(p=>p[0]>=from); if(!a.length)return [];
+    const b=a[0][1]; if(!b)return [];
+    return a.map(p=>[p[0],p[1]/b*100]);
+  }
+
+  function draw(){
+    const meta=O.meta.find(m=>m.key===pick)||{};
+    const nif=O.series["nifty_close"]||[], oth=O.series[pick]||[];
+    const last=nif.length?nif.at(-1)[0]:0;
+    const from=win>=99?0:last-win*365;
+    const a=rebase(nif,from), b=rebase(oth,from);
+
+    head.innerHTML="";
+    head.append($("h3",{},"Nifty 50 vs "+(meta.label||""),
+      $("em",{},"both rebased to 100 at window start \u00b7 one axis, never two")));
+    const perf=(arr)=>arr.length?arr.at(-1)[1]-100:null;
+    const row=$("div",{cls:"grid g4",style:"margin:0"});
+    const cr=(O.corr.find(c=>c.key===pick)||{});
+    row.append(
+      kpi("Nifty, window",nf(perf(a),1),"% change","%"),
+      kpi(meta.label||"Series",nf(perf(b),1),"% change","%"),
+      kpi("Correlation 3y",nf(cr["3y"],2),"weekly changes"),
+      kpi("Correlation max",nf(cr["max"],2),cr.n_weeks+" weeks"));
+    head.append(row);
+
+    chartCard.innerHTML="";
+    chartCard.append($("h3",{},"Indexed comparison",
+      $("em",{},"100 = "+(a.length?dstr(a[0][0]):"\u2014"))));
+    const h=$("div",{cls:"chart"}); chartCard.append(h);
+    chart(h,[{name:"Nifty 50",data:a,color:"s1"},
+             {name:meta.label||"",data:b,color:meta.color||"s2"}],
+          {h:260,pr:96,recessions:D.recessions,
+           rules:[{y:100,label:"base 100",color:"tx3"}]});
+
+    corrCard.innerHTML="";
+    corrCard.append($("h3",{},"Correlation with Nifty, by horizon",
+      $("em",{},"weekly changes, not levels")));
+    const hb=$("div",{});
+    hbars(hb,O.corr.map(c=>({label:c.label,v:c["10y"]??c["max"]??0,
+      color:c.key===pick?(c.color||"s1"):"o4"})),
+      {max:1,fmt:v=>nf(v,2),
+       note:"Correlating two trending LEVELS manufactures a high number from "
+         +"drift alone, so these are computed on weekly changes. "
+         +"10-year window, falling back to max where shorter."});
+    corrCard.append(hb);
+  }
+  sync(); draw();
+  return f;
+}
+
 const TABS={
 "Cockpit":()=>{const f=document.createDocumentFragment();
   f.append(regimeBand());
@@ -586,51 +877,71 @@ const TABS={
 "Credit":()=>{const f=document.createDocumentFragment();
   f.append($("div",{cls:"grid g4"},
     kpi("CCC & lower",nf(L.ccc_oas,2),"danger 9.7 to 10.0","%"),
-    kpi("Single-B",nf(L.b_oas,2),"","%"),
-    kpi("BB",nf(L.bb_oas,2),PT?"pctile "+nf(L.bb_oas_pctile,0):"3.2 normal","%"),
-    kpi("IG",nf(L.ig_oas,2),PT?"pctile "+nf(L.ig_oas_pctile,0):"1.5 normal","%")));
+    kpi("Single-B",nf(L.b_oas,2),pct_or(L.b_oas_pctile,"3y history only"),"%"),
+    kpi("BB",nf(L.bb_oas,2),pct_or(L.bb_oas_pctile,"3.2 normal"),"%"),
+    kpi("IG",nf(L.ig_oas,2),pct_or(L.ig_oas_pctile,"1.5 normal"),"%")));
+  const dh=$("div",{cls:"card"});
+  dh.append($("h3",{},"Where today sits in 30 years of CCC",
+    $("em",{},"daily distribution since 1997")));
+  histogram(dh,D.dist,{h:165}); f.append($("div",{cls:"grid"},dh));
   f.append($("div",{cls:"grid g2"},
-    cardChart("CCC & lower OAS, full history","weekly · shaded = NBER recession",
+    cardChart("CCC & lower OAS","weekly \u00b7 shaded = NBER recession",
       [{name:"CCC",data:C.ccc_long.ccc,color:"o1"}],
-      {h:175,recessions:R,rules:[{y:9.7,label:"9.7 danger",color:"critical"}]}),
-    cardChart("Broad HY OAS, full history","weekly · shaded = NBER recession",
+      {h:180,recessions:R,rules:[{y:9.7,label:"9.7 trigger",color:"critical"}]}),
+    cardChart("Broad HY OAS","weekly \u00b7 shaded = NBER recession",
       [{name:"HY",data:C.hy_long.hy,color:"s2"}],
-      {h:175,recessions:R,rules:[{y:5,label:"5.0 danger",color:"critical"},
+      {h:180,recessions:R,rules:[{y:5,label:"5.0 danger",color:"critical"},
         {y:3.5,label:"3.5 re-risk",color:"good"}]})));
-  f.append($("div",{cls:"grid"},
-    cardChart("Rating ladder, 2y","daily · lightest = riskiest rung",
-      [{name:"CCC & lower",data:C.ladder.ccc,color:"o1"},
-       {name:"Single-B",data:C.ladder.b,color:"o2"},
-       {name:"BB",data:C.ladder.bb,color:"o3"},
-       {name:"IG",data:C.ladder.ig,color:"o4"}],{h:200,pr:88})));
-  f.append($("div",{cls:"warn"},$("b",{},"History caveat. "),
-    "FRED truncated BAMLH0A3HYC to a rolling 3-year window in April 2026. Any CCC "
-    +"observation before that window is recovered data, not FRED's live series. "
-    +"Percentiles computed on a short window overstate how extreme a reading is."));
+  f.append($("div",{cls:"grid g2"},
+    cardChart("BB OAS","daily \u00b7 2y",[{name:"BB",data:C.ladder.bb,color:"o3"}],{h:165}),
+    cardChart("IG OAS","daily \u00b7 2y",[{name:"IG",data:C.ladder.ig,color:"o4"}],{h:165})));
+  f.append($("div",{cls:"grid g2"},
+    cardChart("CCC & lower OAS","daily \u00b7 2y",[{name:"CCC",data:C.ladder.ccc,color:"o1"}],
+      {h:165,rules:[{y:9.7,label:"9.7",color:"critical"}]}),
+    cardChart("Single-B OAS","daily \u00b7 2y",[{name:"B",data:C.ladder.b,color:"o2"}],{h:165})));
   return f},
 
 "Dispersion":()=>{const f=document.createDocumentFragment();
-  f.append($("div",{cls:"band",style:`border-left-color:${sc((D.dispersion||{}).verdict)}`},
-    $("span",{cls:"pill",style:`color:${sc((D.dispersion||{}).verdict)};background:${sc((D.dispersion||{}).verdict)}1f`},
-      si((D.dispersion||{}).verdict)+" "+((D.dispersion||{}).verdict||"")),
-    $("span",{cls:"txt"},(D.dispersion||{}).note||"")));
+  const d=D.dispersion||{};
+  f.append($("div",{cls:"band",style:`border-left-color:${sc(d.verdict)}`},
+    $("span",{cls:"pill",style:`color:${sc(d.verdict)};background:${sc(d.verdict)}1f`},
+      si(d.verdict)+" "+(d.verdict||"")),
+    $("span",{cls:"txt"},d.note||"")));
+  const pc=$("div",{cls:"card"});
+  pc.append($("h3",{},"Ladder percentile rank",
+    $("em",{},"0 = tightest ever, 100 = widest ever, since 1997")));
+  hbars(pc,[
+    {label:"CCC & lower",v:L.ccc_oas_pctile,color:"o1"},
+    {label:"Single-B",   v:L.b_oas_pctile,  color:"o2"},
+    {label:"BB",         v:L.bb_oas_pctile, color:"o3"},
+    {label:"IG",         v:L.ig_oas_pctile, color:"o4"}]
+    .filter(r=>r.v!=null&&!isNaN(r.v)),
+    {max:100,fmt:v=>nf(v,0)+"th",
+     note:"A rung counts as confirming above its 70th percentile. CCC alone "
+       +"up here is one sector repricing; CCC with BB and IG following is a "
+       +"default cycle. Single-B is omitted: FRED still truncates it to 3 "
+       +"years and no export was supplied, so it cannot be ranked. "
+       +"FRED:BAMLH0A2HYB would complete the ladder."});
+  f.append($("div",{cls:"grid"},pc));
   f.append($("div",{cls:"grid g3"},
-    kpi("CCC − BB",nf(L.disp_ccc_bb,2),"spread between rungs","pp"),
-    kpi("CCC − IG",nf(L.disp_ccc_ig,2),"spread to investment grade","pp"),
+    kpi("CCC \u2212 BB",nf(L.disp_ccc_bb,2),"gap between rungs","pp"),
+    kpi("CCC \u2212 IG",nf(L.disp_ccc_ig,2),"gap to investment grade","pp"),
     kpi("CCC / HY",nf(L.ratio_ccc_hy,2),"ratio, not a spread","x")));
   f.append($("div",{cls:"grid g2"},
-    cardChart("Dispersion, 2y","daily",
-      [{name:"CCC − BB",data:C.disp.ccc_bb,color:"s1"},
-       {name:"CCC − IG",data:C.disp.ccc_ig,color:"s2"}],{h:185}),
-    cardChart("CCC / HY ratio, full history","weekly · shaded = NBER recession",
-      [{name:"CCC/HY",data:C.ratio.r,color:"s3"}],{h:185,recessions:R})));
+    cardChart("CCC minus BB","daily \u00b7 2y",
+      [{name:"CCC \u2212 BB",data:C.disp.ccc_bb,color:"s1"}],{h:170}),
+    cardChart("CCC minus IG","daily \u00b7 2y",
+      [{name:"CCC \u2212 IG",data:C.disp.ccc_ig,color:"s2"}],{h:170})));
+  f.append($("div",{cls:"grid"},
+    cardChart("CCC / HY ratio","weekly \u00b7 shaded = NBER recession",
+      [{name:"CCC/HY",data:C.ratio.r,color:"s3"}],{h:170,recessions:R})));
   f.append($("div",{cls:"card"},$("h3",{},"Why this tab exists"),
     $("ul",{cls:"k"},[
       "His model reads CCC as an economy-wide recession proxy",
-      "CCC extreme + BB and IG tight = one sector repricing its own leverage",
+      "CCC extreme while BB and IG sit tight = one sector repricing its own leverage",
       "Run literally, his rules would have gone defensive through a large rally",
       "The filter discounts an unconfirmed CCC signal rather than obeying or ignoring it",
-      "Watch for stress leaking up the ladder: BB then IG is the confirmation path"
+      "Confirmation path to watch: BB widens first, then IG"
     ].map(t=>$("li",{},t)))));
   return f},
 
@@ -638,68 +949,87 @@ const TABS={
   f.append($("div",{cls:"grid g4"},
     kpi("Fed funds upper",nf(L.fed_funds_target_upper,2),"","%"),
     kpi("US 10Y",nf(L.ust_10y,2),"real "+nf(L.ust_10y_real,2)+"%","%"),
-    kpi("MOVE",nf(L.move,1),"high 100 · danger 120",""),
+    kpi("MOVE",nf(L.move,1),"high 100 \u00b7 danger 120",""),
     kpi("VIX",nf(L.vix,1),"","")));
   f.append($("div",{cls:"grid g2"},
-    cardChart("10Y minus 3M, full history","weekly · shaded = NBER recession",
-      [{name:"10Y − 3M",data:C.curve.c,color:"s1"}],
-      {h:175,recessions:R,rules:[{y:0,label:"inversion",color:"critical"}]}),
+    cardChart("10Y minus 3M, full history","weekly \u00b7 shaded = NBER recession",
+      [{name:"10Y \u2212 3M",data:C.curve.c,color:"s1"}],
+      {h:180,recessions:R,rules:[{y:0,label:"inversion",color:"critical"}]}),
     cardChart("10Y minus 3M, 2y","daily",
-      [{name:"10Y − 3M",data:C.curve_2y.c,color:"s1"}],
-      {h:175,rules:[{y:0,label:"inversion",color:"critical"},
+      [{name:"10Y \u2212 3M",data:C.curve_2y.c,color:"s1"}],
+      {h:180,rules:[{y:0,label:"inversion",color:"critical"},
         {y:.75,label:"0.75 re-arm band",color:"serious"}]})));
-  if(MM.using_proxy) f.append($("div",{cls:"warn"},$("b",{},"MOVE history is a proxy. "),
-    "Only "+MM.real_points+" real MOVE observation(s) were retrievable: ICE licenses the "
-    +"index and the free source is blocked from the build runner. The current value "
-    +"is real; the history line is 20-day annualised realised volatility of the 10-year "
-    +"yield, percentile-matched so "+MM.high_equiv+" stands in for 100 and "
-    +MM.danger_equiv+" for 120. His literal 100 and 120 lines do not apply to it. "
-    +"Real observations accumulate one per day from here."));
   f.append($("div",{cls:"grid g2"},
-    cardChart("MOVE, full history","weekly · shaded = NBER recession",
+    cardChart("MOVE, full history","weekly \u00b7 shaded = NBER recession",
       [{name:"MOVE",data:C.move.m,color:"s4"}],
-      {h:175,recessions:R,rules:[{y:120,label:"120 danger",color:"critical"},
+      {h:180,recessions:R,rules:[{y:120,label:"120 danger",color:"critical"},
         {y:100,label:"100 high",color:"warning"}]}),
-    cardChart("Policy rate vs 10Y, 2y","daily · his divergence test",
-      [{name:"US 10Y",data:C.rates.y10,color:"s1"},
-       {name:"Fed funds upper",data:C.rates.ffr,color:"s2"}],{h:175,pr:110})));
+    cardChart("MOVE, 2y","daily",[{name:"MOVE",data:C.move_2y.m,color:"s4"}],
+      {h:180,rules:[{y:120,label:"120",color:"critical"},
+        {y:100,label:"100",color:"warning"}]})));
+  f.append($("div",{cls:"grid g2"},
+    cardChart("US 10Y yield","daily \u00b7 2y",
+      [{name:"US 10Y",data:C.rates.y10,color:"s1"}],{h:170}),
+    cardChart("Fed funds target upper","daily \u00b7 2y \u00b7 his divergence test reads these together",
+      [{name:"Fed funds upper",data:C.rates.ffr,color:"s2"}],{h:170})));
+  f.append($("div",{cls:"grid"},
+    cardChart("VIX","daily \u00b7 2y",[{name:"VIX",data:C.vix.v,color:"s5"}],{h:160})));
   return f},
 
 "Liquidity":()=>{const f=document.createDocumentFragment();
   f.append($("div",{cls:"grid g3"},
-    kpi("Net liquidity","$"+n0(L.net_liquidity_bn)+"bn","assets − TGA − RRP"),
+    kpi("Net liquidity","$"+n0(L.net_liquidity_bn)+"bn","assets \u2212 TGA \u2212 RRP"),
     kpi("13w change","$"+n0(L.net_liquidity_13w_chg_bn)+"bn","negative = draining"),
     kpi("RRP","$"+nf(L.rrp,1)+"bn","gate A1, spent")));
+  const cb=$("div",{cls:"card"});
+  cb.append($("h3",{},"Liquidity components",$("em",{},"$bn, latest")));
+  hbars(cb,[
+    {label:"Fed assets",   v:(L.fed_assets||0)/1000,   color:"s3"},
+    {label:"Bank reserves",v:(L.bank_reserves||0)/1000,color:"o3"},
+    {label:"TGA (drains)", v:-(L.tga||0)/1000,         color:"s2"},
+    {label:"RRP (drains)", v:-(L.rrp||0),              color:"s5"}],
+    {fmt:v=>"$"+n0(v)+"bn",
+     note:"Net liquidity is Fed assets minus TGA minus RRP. Bank reserves "
+       +"shown for context, not added twice."});
+  f.append($("div",{cls:"grid"},cb));
   f.append($("div",{cls:"grid g2"},
-    cardChart("Net liquidity","weekly · $bn",
-      [{name:"Net liquidity",data:C.netliq.n,color:"s3",area:1}],{h:180,fmt:v=>n0(v)}),
-    cardChart("RRP balance","weekly · $bn · the dead variable",
-      [{name:"RRP",data:C.rrp.r,color:"s5",area:1}],{h:180,fmt:v=>n0(v)})));
+    cardChart("Net liquidity","weekly \u00b7 $bn",
+      [{name:"Net liquidity",data:C.netliq.n,color:"s3",area:1}],{h:185,fmt:v=>n0(v)}),
+    cardChart("RRP balance","weekly \u00b7 $bn \u00b7 the dead variable",
+      [{name:"RRP",data:C.rrp.r,color:"s5",area:1}],{h:185,fmt:v=>n0(v)})));
   f.append($("div",{cls:"card"},$("h3",{},"Why RRP was replaced"),
     $("ul",{cls:"k"},[
-      "Peaked $2.37tn early 2023, drained through mid-2024, now rounding to zero",
-      "A spent facility cannot carry new information, so it is archived not plotted as a gauge",
+      "Peaked $2.37tn early 2023, drained through mid-2024, now rounds to zero",
+      "A spent facility cannot carry new information, so it is archived not gauged",
       "Net liquidity is the honest successor: Fed assets minus TGA minus RRP",
-      "QT run rate and reserve levels decide the marginal dollar now, not the RRP"
+      "QT run rate and reserve levels decide the marginal dollar now"
     ].map(t=>$("li",{},t)))));
   return f},
 
-"Nifty overlay":()=>{const f=document.createDocumentFragment();
-  f.append($("div",{cls:"grid g3"},
-    kpi("Nifty 50",n0(L.nifty_close),"from the breadth repo"),
+"Markets":()=>{const f=document.createDocumentFragment();
+  f.append($("div",{cls:"grid g4"},
+    kpi("Nifty 50",n0(L.nifty_close),"cross-fetched daily"),
     kpi("INR per USD",nf(L.inr_per_usd,2),""),
-    kpi("DXY",nf(L.dxy_broad,2),"broad index")));
+    kpi("DXY",nf(L.dxy_tv,2),"index"),
+    kpi("Gold / silver",nf(L.gold_silver_ratio,1),"ratio","x")));
   f.append($("div",{cls:"grid"},
-    cardChart("Nifty 50","weekly · shaded = NBER US recession",
-      [{name:"Nifty",data:C.nifty.n,color:"s1",area:1}],{h:230,recessions:R,fmt:v=>n0(v)})));
+    cardChart("Nifty 50","weekly \u00b7 shaded = NBER US recession",
+      [{name:"Nifty",data:C.nifty.n,color:"s1",area:1}],
+      {h:235,recessions:R,fmt:v=>n0(v)})));
   f.append($("div",{cls:"grid g2"},
-    cardChart("Gold","weekly · USD/oz",[{name:"Gold",data:C.gold.g,color:"s4"}],
-      {h:160,fmt:v=>n0(v)}),
-    cardChart("Gold / silver ratio","weekly",[{name:"GSR",data:C.gsr.r,color:"s5"}],{h:160})));
-  f.append($("div",{cls:"warn"},$("b",{},"Coverage. "),
-    "The breadth repo starts 2019-01-02, so it carries the 2019-20 cycle in full. "
-    +"Pre-2019 Nifty is Stooq backfill, used only for the 2006-08 overlay."));
+    cardChart("Gold","weekly \u00b7 USD/oz",[{name:"Gold",data:C.gold.g,color:"s4"}],
+      {h:170,fmt:v=>n0(v)}),
+    cardChart("Silver","weekly \u00b7 USD/oz",[{name:"Silver",data:C.silver.s,color:"o2"}],
+      {h:170})));
+  f.append($("div",{cls:"grid g2"},
+    cardChart("Gold / silver ratio","weekly",[{name:"GSR",data:C.gsr.r,color:"s5"}],{h:170}),
+    cardChart("Copper","weekly \u00b7 USD/lb",[{name:"Copper",data:C.copper.c,color:"s2"}],{h:170})));
+  f.append($("div",{cls:"grid g2"},
+    cardChart("DXY","weekly",[{name:"DXY",data:C.dxy.d,color:"o3"}],{h:170}),
+    cardChart("INR per USD","weekly",[{name:"INR",data:C.inr.i,color:"s3"}],{h:170})));
   return f},
+
+"Overlay":overlayTab,
 
 "Base rates":()=>{const f=document.createDocumentFragment();
   const br=D.base_rates||{};

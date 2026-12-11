@@ -192,6 +192,23 @@ def main():
             r = panel[c].rolling(756, min_periods=250)
             panel[f"{c}_z"] = (panel[c] - r.mean()) / r.std()
 
+    # A percentile is only meaningful against enough history. Trust was a
+    # single global flag keyed on CCC, so single-B, which nobody exported and
+    # which FRED still truncates to 3 years, printed a 97th percentile beside
+    # BB's 21st. Judge every column on its OWN span and blank the rest.
+    MIN_PCTILE_YEARS = 10
+    blanked = []
+    for c in [c for c in panel.columns if c.endswith("_pctile")]:
+        base = c[:-7]
+        sd = panel.loc[panel[base].notna(), "date"] if base in panel else None
+        yrs = ((sd.max() - sd.min()).days / 365.25
+               if sd is not None and len(sd) else 0)
+        if yrs < MIN_PCTILE_YEARS:
+            panel[c] = np.nan
+            blanked.append(f"{base}({yrs:.1f}y)")
+    if blanked:
+        print(f"[pctile] blanked for short history: {' '.join(blanked)}")
+
     panel = panel.replace([np.inf, -np.inf], np.nan)
     panel.to_csv(OUT, index=False, date_format="%Y-%m-%d")
 
