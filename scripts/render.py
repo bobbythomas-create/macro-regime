@@ -425,16 +425,29 @@ TEMPLATE = r'''<!DOCTYPE html>
 :root{
   --bg:#0c0d0e;--surface:#121415;--surface2:#171a1b;--raise:#1d2122;
   --line:#23282a;--line2:#303638;
-  --tx:#e8eaea;--tx2:#9aa3a5;--tx3:#646d70;
+  /* tx3 was #646d70 at 3.49:1 on the chart surface and it carried every axis
+     tick, date label and caption on the page. #808a8d is 5.22:1. */
+  --tx:#e8eaea;--tx2:#9aa3a5;--tx3:#808a8d;
+  /* status hues are fine as MARKS (3:1 is the bar for a graphic) but too dark
+     as small TEXT. Text variants, all above 4.5:1 on the surface. */
+  --critical-tx:#e55a5a;--good-tx:#2fc84a;--serious-tx:#f18a59;--warning-tx:#fbb315;
   --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;
   --o1:#b6d5f8;--o2:#84b9f3;--o3:#519ced;--o4:#257de0;
   --good:#0aac23;--warning:#fbb315;--serious:#f18a59;--critical:#dc3c3d;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace;
+  /* One scale, four steps, driven by a single multiplier the reader controls.
+     The page had a dozen ad-hoc sizes; these are the only ones now. */
+  --fs:1;
+  --fs-xs:calc(10.5px * var(--fs));
+  --fs-sm:calc(12px   * var(--fs));
+  --fs-md:calc(13.5px * var(--fs));
+  --fs-lg:calc(15px   * var(--fs));
+  --fs-kpi:calc(23px  * var(--fs));
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-text-size-adjust:100%}
 body{background:var(--bg);color:var(--tx);
-  font:13.5px/1.55 var(--mono);font-variant-numeric:tabular-nums;
+  font:var(--fs-md)/1.55 var(--mono);font-variant-numeric:tabular-nums;
   -webkit-font-smoothing:antialiased;padding:0 0 44px;letter-spacing:-0.1px}
 .wrap{max-width:1320px;margin:0 auto;padding:0 16px}
 
@@ -444,20 +457,20 @@ body{background:var(--bg);color:var(--tx);
 .statusbar .cell{padding:7px 12px;border-right:1px solid var(--line);
   display:flex;gap:7px;align-items:baseline;white-space:nowrap}
 .statusbar .cell:last-child{border-right:0;margin-left:auto}
-.statusbar k{color:var(--tx3);font-size:11px;text-transform:uppercase;letter-spacing:.09em}
-.statusbar v{font-weight:700;font-size:13.5px}
+.statusbar k{color:var(--tx3);font-size:var(--fs-xs);text-transform:uppercase;letter-spacing:.09em}
+.statusbar v{font-weight:700;font-size:var(--fs-md)}
 
 header{padding:15px 0 11px;display:flex;flex-wrap:wrap;gap:10px;
   align-items:baseline;justify-content:space-between}
-h1{font-size:13.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}
-h1 span{color:var(--tx3);font-weight:400;font-size:11px;margin-left:10px;
+h1{font-size:var(--fs-md);font-weight:700;letter-spacing:.14em;text-transform:uppercase}
+h1 span{color:var(--tx3);font-weight:400;font-size:var(--fs-xs);margin-left:10px;
   letter-spacing:.02em;text-transform:none}
-.asof{font-size:11px;color:var(--tx3);letter-spacing:.04em}
+.asof{font-size:var(--fs-xs);color:var(--tx3);letter-spacing:.04em}
 
 nav{display:flex;gap:0;flex-wrap:wrap;border:1px solid var(--line);
   border-bottom:0;background:var(--surface);margin-top:12px}
 nav button{background:none;border:0;border-right:1px solid var(--line);
-  color:var(--tx3);font:600 12px/1 var(--mono);letter-spacing:.09em;
+  color:var(--tx3);font:600 var(--fs-sm)/1 var(--mono);letter-spacing:.09em;
   text-transform:uppercase;padding:10px 14px;cursor:pointer;white-space:nowrap}
 nav button:hover{color:var(--tx);background:var(--surface2)}
 nav button[aria-selected=true]{color:var(--bg);background:var(--tx)}
@@ -466,8 +479,8 @@ nav button[aria-selected=true]{color:var(--bg);background:var(--tx)}
 
 .band{display:flex;gap:11px;align-items:center;background:var(--surface);
   border:1px solid var(--line);border-left-width:3px;padding:10px 13px;margin-bottom:11px}
-.band .pill{font:700 11px var(--mono);letter-spacing:.1em;padding:4px 9px;white-space:nowrap}
-.band .txt{font-size:12px;color:var(--tx2)}
+.band .pill{font:700 var(--fs-xs) var(--mono);letter-spacing:.1em;padding:4px 9px;white-space:nowrap}
+.band .txt{font-size:var(--fs-sm);color:var(--tx2)}
 .band .txt b{color:var(--tx);font-weight:600}
 
 .grid{display:grid;gap:9px;margin-bottom:11px;align-items:start}
@@ -475,77 +488,77 @@ nav button[aria-selected=true]{color:var(--bg);background:var(--tx)}
 .g3{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
 .g4{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
 .card{background:var(--surface);border:1px solid var(--line);padding:10px 12px 11px;min-width:0}
-.card h3{font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;
+.card h3{font-size:var(--fs-xs);font-weight:700;color:var(--tx3);text-transform:uppercase;
   letter-spacing:.12em;margin-bottom:9px;padding-bottom:7px;
   border-bottom:1px solid var(--line);display:flex;justify-content:space-between;
   gap:8px;align-items:baseline}
-.card h3 em{font:400 10px var(--mono);color:var(--tx3);font-style:normal;
+.card h3 em{font:400 var(--fs-xs) var(--mono);color:var(--tx3);font-style:normal;
   text-transform:none;letter-spacing:.02em;opacity:.8}
-.kpi{font:700 23px/1.05 var(--mono);letter-spacing:-.5px}
-.kpi small{font:400 11px var(--mono);color:var(--tx3);margin-left:5px;letter-spacing:0}
-.sub{font-size:11px;color:var(--tx3);margin-top:5px;letter-spacing:.02em}
+.kpi{font:700 var(--fs-kpi)/1.05 var(--mono);letter-spacing:-.5px}
+.kpi small{font:400 var(--fs-xs) var(--mono);color:var(--tx3);margin-left:5px;letter-spacing:0}
+.sub{font-size:var(--fs-xs);color:var(--tx3);margin-top:5px;letter-spacing:.02em}
 
-table{width:100%;border-collapse:collapse;font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
 th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
-th{font-size:10.5px;font-weight:700;color:var(--tx3);text-transform:uppercase;
+th{font-size:var(--fs-xs);font-weight:700;color:var(--tx3);text-transform:uppercase;
   letter-spacing:.11em;white-space:nowrap}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 tbody tr:hover{background:var(--surface2)}
 tr:last-child td{border-bottom:0}
-.tag{display:inline-flex;align-items:center;gap:5px;font:700 9.5px var(--mono);
+.tag{display:inline-flex;align-items:center;gap:5px;font:700 var(--fs-xs) var(--mono);
   letter-spacing:.09em;padding:3px 7px;white-space:nowrap}
 
 .meter{margin-bottom:11px}
 .meter:last-child{margin-bottom:0}
-.meter .top{display:flex;justify-content:space-between;gap:8px;font-size:11px;
+.meter .top{display:flex;justify-content:space-between;gap:8px;font-size:var(--fs-xs);
   margin-bottom:5px;align-items:baseline;color:var(--tx2)}
-.meter .top b{font-weight:700;font-size:11.5px}
+.meter .top b{font-weight:700;font-size:var(--fs-sm)}
 .track{height:6px;background:var(--surface2);border:1px solid var(--line);
   overflow:hidden;position:relative}
 .fill{height:100%}
-.mnote{font-size:10.5px;color:var(--tx3);margin-top:4px;letter-spacing:.02em}
+.mnote{font-size:var(--fs-xs);color:var(--tx3);margin-top:4px;letter-spacing:.02em}
 
 .chart{position:relative;width:100%}
 .chart svg{display:block;width:100%;height:auto;overflow:visible}
 .cross{position:absolute;inset:0;pointer-events:none}
 .tip{position:absolute;z-index:9;background:#000;border:1px solid var(--line2);
-  padding:8px 10px;font:12px/1.55 var(--mono);color:var(--tx);pointer-events:none;
+  padding:8px 10px;font:var(--fs-sm)/1.55 var(--mono);color:var(--tx);pointer-events:none;
   white-space:nowrap;opacity:0;transition:opacity .07s;box-shadow:0 6px 20px rgba(0,0,0,.75)}
 .tip.on{opacity:1}
-.tip .d{color:var(--tx3);margin-bottom:4px;font-size:10px;letter-spacing:.06em}
+.tip .d{color:var(--tx3);margin-bottom:4px;font-size:var(--fs-xs);letter-spacing:.06em}
 .tip .r{display:flex;gap:9px;align-items:center;justify-content:space-between}
 .tip .r u{width:8px;height:2.5px;text-decoration:none;flex:none}
 .tip .r b{font-weight:700;margin-left:auto}
-.lgd{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--tx2);
+.lgd{display:flex;gap:14px;flex-wrap:wrap;font-size:var(--fs-xs);color:var(--tx2);
   margin-top:8px;letter-spacing:.04em}
 .lgd span{display:inline-flex;align-items:center;gap:5px}
 .lgd i{width:10px;height:2.5px;display:inline-block}
 
-ul.k{list-style:none;font-size:12.5px}
+ul.k{list-style:none;font-size:var(--fs-sm)}
 ul.k li{padding:5px 0 5px 15px;position:relative;color:var(--tx2);line-height:1.6}
 ul.k li:before{content:"\203A";position:absolute;left:2px;top:4px;color:var(--tx3)}
 .warn{background:var(--surface);border:1px solid var(--line);
-  border-left:3px solid var(--warning);padding:11px 13px;font-size:12.5px;
+  border-left:3px solid var(--warning);padding:11px 13px;font-size:var(--fs-sm);
   margin-bottom:11px;color:var(--tx2);line-height:1.6}
 .warn b{color:var(--tx);font-weight:700;letter-spacing:.04em}
 /* selector chips */
 .ctrl{background:var(--surface);border:1px solid var(--line);padding:9px 11px;margin-bottom:9px}
 .ctrlrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:7px}
 .ctrlrow:last-child{margin-bottom:0}
-.ctl{font-size:10.5px;color:var(--tx3);text-transform:uppercase;letter-spacing:.11em;
+.ctl{font-size:var(--fs-xs);color:var(--tx3);text-transform:uppercase;letter-spacing:.11em;
   margin-right:4px;min-width:118px}
 .chip{background:var(--surface2);border:1px solid var(--line2);color:var(--tx2);
-  font:600 11.5px/1 var(--mono);letter-spacing:.05em;padding:6px 10px;cursor:pointer}
+  font:600 var(--fs-sm)/1 var(--mono);letter-spacing:.05em;padding:6px 10px;cursor:pointer}
 .chip:hover{color:var(--tx);border-color:var(--tx3)}
 .chip[aria-pressed=true]{background:var(--tx);color:var(--bg);border-color:var(--tx)}
 /* horizontal bars */
 .bars{display:flex;flex-direction:column;gap:7px}
 .bar{display:grid;grid-template-columns:118px 1fr 74px;gap:9px;align-items:center}
-.bl{font-size:12px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bl{font-size:var(--fs-sm);color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt{position:relative;height:13px;background:var(--surface2);border:1px solid var(--line)}
 .bt i{position:absolute;top:0;bottom:0;display:block}
 .bt .zero{position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--line2)}
-.bv{font-size:12px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.bv{font-size:var(--fs-sm);font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
 @media(max-width:600px){.bar{grid-template-columns:88px 1fr 60px;gap:6px}
   .ctl{min-width:0;width:100%}}
 .bar.hot .bl{color:var(--tx)}
@@ -553,17 +566,24 @@ ul.k li:before{content:"\203A";position:absolute;left:2px;top:4px;color:var(--tx
 .hm{display:grid;gap:1px}
 .hmh{height:58px;position:relative}
 .hmh span{position:absolute;bottom:4px;left:50%;transform-origin:left bottom;
-  transform:rotate(-60deg);font-size:10px;color:var(--tx3);white-space:nowrap}
-.hmr{font-size:10.5px;color:var(--tx2);display:flex;align-items:center;
+  transform:rotate(-60deg);font-size:var(--fs-xs);color:var(--tx3);white-space:nowrap}
+.hmr{font-size:var(--fs-xs);color:var(--tx2);display:flex;align-items:center;
   justify-content:flex-end;padding-right:7px;white-space:nowrap}
 .hmc{aspect-ratio:1;cursor:crosshair;border:1px solid transparent}
 .hmc:hover{border-color:var(--tx)}
 .hmc.diag{opacity:.45}
-.hmscale{display:flex;gap:13px;margin-top:9px;font-size:10.5px;color:var(--tx3)}
+.hmscale{display:flex;gap:13px;margin-top:9px;font-size:var(--fs-xs);color:var(--tx3)}
 .hmscale span{display:inline-flex;align-items:center;gap:5px}
 .hmscale i{width:15px;height:11px;display:inline-block;border:1px solid var(--line)}
+.fsbar{display:flex;gap:5px;align-items:center;justify-content:flex-end;
+  padding:7px 0 0;font-size:var(--fs-xs);color:var(--tx3)}
+.fsbar span{text-transform:uppercase;letter-spacing:.11em;margin-right:4px}
+.fsbar button{background:var(--surface2);border:1px solid var(--line2);
+  color:var(--tx2);font:700 var(--fs-xs)/1 var(--mono);padding:5px 9px;cursor:pointer}
+.fsbar button:hover{color:var(--tx);border-color:var(--tx3)}
+.fsbar button[aria-pressed=true]{background:var(--tx);color:var(--bg);border-color:var(--tx)}
 footer{margin-top:16px;padding:11px 0 0;border-top:1px solid var(--line);
-  font-size:10.5px;color:var(--tx3);line-height:1.8;letter-spacing:.02em}
+  font-size:var(--fs-xs);color:var(--tx3);line-height:1.8;letter-spacing:.02em}
 @media(max-width:600px){
   body{font-size:12px}.kpi{font-size:19px}
   nav button{padding:9px 10px;font-size:10px}
@@ -575,6 +595,13 @@ footer{margin-top:16px;padding:11px 0 0;border-top:1px solid var(--line);
   <h1>Macro Regime Cockpit<span>US credit, liquidity and rates, read for Indian equity risk</span></h1>
   <div class="asof" id="asof"></div>
 </header>
+<div class="fsbar">
+  <span>text size</span>
+  <button data-fs="0.9">A-</button>
+  <button data-fs="1" aria-pressed="true">A</button>
+  <button data-fs="1.15">A+</button>
+  <button data-fs="1.3">A++</button>
+</div>
 <div class="statusbar" id="statusbar"></div>
 <nav id="nav"></nav>
 <div id="tabs"></div>
@@ -657,12 +684,20 @@ function chart(host, specs, opt={}){
   for(let i=0;i<=ticks;i++){const v=y0+(y1-y0)*i/ticks, y=Y(v);
     svg.append(mk("line",{x1:PL,x2:W-PR,y1:y,y2:y,stroke:cvar("line"),"stroke-width":1}));
     const tl=mk("text",{x:PL-6,y:y+3.5,"text-anchor":"end",fill:cvar("tx3"),
-      "font-size":10,"font-family":"ui-monospace,monospace"});
+      "font-size":10.5,"font-family":"var(--mono)"});
     tl.textContent=(opt.fmt||(x=>nf(x,1)))(v); svg.append(tl)}
   (opt.rules||[]).forEach(r=>{svg.append(mk("line",{x1:PL,x2:W-PR,y1:Y(r.y),y2:Y(r.y),
     stroke:r.color||cvar("critical"),"stroke-width":1.5,"stroke-dasharray":"5 4",opacity:.85}));
-    if(r.label){const t=mk("text",{x:W-PR-2,y:Y(r.y)-4,"text-anchor":"end",fill:r.color||cvar("critical"),
-      "font-size":9.5,"font-family":"ui-monospace,monospace"});t.textContent=r.label;svg.append(t)}});
+    if(r.label){
+      // the rule LINE may use the status hue (a graphic needs 3:1); its
+      // LABEL uses the lighter text variant, which clears 4.5:1
+      const txc={critical:"critical-tx",good:"good-tx",serious:"serious-tx",
+                 warning:"warning-tx"}[r.color]||r.color||"critical-tx";
+      const t=mk("text",{x:W-PR-2,y:Y(r.y)-5,"text-anchor":"end",
+        fill:cvar(txc),"font-size":10.5,"font-family":"var(--mono)",
+        "paint-order":"stroke",stroke:cvar("surface"),"stroke-width":3,
+        "stroke-linejoin":"round"});
+      t.textContent=r.label;svg.append(t)}});
   svg.append(mk("line",{x1:PL,x2:W-PR,y1:H-PB+6,y2:H-PB+6,
     stroke:cvar("line2"),"stroke-width":1}));
   [x0,x0+(x1-x0)/3,x0+2*(x1-x0)/3,x1].forEach((v,i,arr)=>{
@@ -685,10 +720,17 @@ function chart(host, specs, opt={}){
       .sort((a,b)=>a.y-b.y);
     for(let i=1;i<ends.length;i++)
       if(ends[i].y-ends[i-1].y<11) ends[i].y=ends[i-1].y+11;
-    ends.forEach(e=>{const t=mk("text",{x:Math.min(e.x+6,W-2),y:e.y+3.5,
-      "text-anchor":"end",fill:cvar(e.c),"font-size":10,"font-weight":600,
-      "font-family":"ui-monospace,monospace","paint-order":"stroke",
-      stroke:cvar("surface"),"stroke-width":3,"stroke-linejoin":"round"});
+    // Text wears a text ink, never the series hue: a dark hue that is legal
+    // as a 2px line (3:1) fails as small text (4.5:1). A short colour dash
+    // beside the label carries identity instead.
+    ends.forEach(e=>{
+      const lx=Math.min(e.x+6,W-2);
+      svg.append(mk("line",{x1:lx+3,x2:lx+13,y1:e.y,y2:e.y,
+        stroke:cvar(e.c),"stroke-width":3,"stroke-linecap":"round"}));
+      const t=mk("text",{x:lx,y:e.y+3.5,"text-anchor":"end",fill:cvar("tx"),
+        "font-size":11,"font-weight":600,"font-family":"var(--mono)",
+        "paint-order":"stroke",stroke:cvar("surface"),"stroke-width":3.5,
+        "stroke-linejoin":"round"});
       t.textContent=e.n; svg.append(t)});
   }
   host.append(svg);
@@ -1492,6 +1534,25 @@ const TABS={
   f.append($("div",{cls:"grid"},dr));
   return f}
 };
+
+/* Reader-controlled text size. Everything on the page is expressed in four
+   tokens off one multiplier, so this scales the whole thing coherently.
+   localStorage belongs to one viewer in one browser and can throw, so the
+   read and the write are both guarded and failure just means the default. */
+(function(){
+  const bar=document.querySelector(".fsbar");
+  const apply=v=>{document.documentElement.style.setProperty("--fs",v);
+    [...bar.querySelectorAll("button")].forEach(b=>
+      b.setAttribute("aria-pressed", b.dataset.fs===String(v)?"true":"false"))};
+  let saved=null;
+  try{saved=localStorage.getItem("mrc_fs")}catch(e){}
+  if(saved)apply(saved);
+  bar.addEventListener("click",e=>{
+    const b=e.target.closest("button"); if(!b)return;
+    apply(b.dataset.fs);
+    try{localStorage.setItem("mrc_fs",b.dataset.fs)}catch(e){}
+  });
+})();
 
 const nav=document.getElementById("nav"), host=document.getElementById("tabs");
 Object.keys(TABS).forEach((name,i)=>{
